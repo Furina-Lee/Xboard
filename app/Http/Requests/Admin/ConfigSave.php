@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Admin;
 
 use App\Services\LoonTemplate;
+use App\Services\SubscriptionUserAgents;
 use Illuminate\Foundation\Http\FormRequest;
 
 class ConfigSave extends FormRequest
@@ -126,6 +127,16 @@ class ConfigSave extends FormRequest
     public function rules()
     {
         return self::RULES + [
+            SubscriptionUserAgents::SETTING => [
+                'bail', 'nullable', 'string', 'max:4096',
+                static function (string $attribute, string $value, \Closure $fail): void {
+                    try {
+                        SubscriptionUserAgents::parse($value);
+                    } catch (\InvalidArgumentException $error) {
+                        $fail($error->getMessage());
+                    }
+                },
+            ],
             'subscribe_template_loon' => [
                 'bail', 'nullable', 'string', 'max:65535',
                 static function (string $attribute, string $value, \Closure $fail): void {

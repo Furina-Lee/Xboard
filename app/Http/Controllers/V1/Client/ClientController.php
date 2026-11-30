@@ -8,6 +8,7 @@ use App\Protocols\General;
 use App\Protocols\Loon;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
+use App\Services\SubscriptionUserAgents;
 use App\Services\UserService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -63,10 +64,16 @@ class ClientController extends Controller
 
         $clientInfo = $this->getClientInfo($request);
 
+        $mappedProtocol = $request->input('flag') === null
+            ? SubscriptionUserAgents::match($clientInfo['flag'])
+            : null;
         $format = $request->input('format');
         $explicitLoonFormat = in_array($format, ['loon-config', 'loon-nodes'], true);
         $loonConfig = $format === 'loon-config' || (
-            $format === null && $clientInfo['name'] === 'loon' && admin_setting('loon_full_config_enable', false)
+            $format === null
+            && $clientInfo['name'] === 'loon'
+            && ($mappedProtocol === null || $mappedProtocol === Loon::class)
+            && admin_setting('loon_full_config_enable', false)
         );
         if ($explicitLoonFormat && $clientInfo['name'] !== 'loon') {
             $clientInfo['name'] = 'loon';
@@ -90,7 +97,7 @@ class ClientController extends Controller
         );
         $protocolClassName = $plainUris ? General::class : (
             ($explicitLoonFormat || $loonConfig) ? Loon::class
-                : (app('protocols.manager')->matchProtocolClassName($clientInfo['flag']) ?? General::class)
+                : ($mappedProtocol ?? app('protocols.manager')->matchProtocolClassName($clientInfo['flag']) ?? General::class)
         );
 
         if (!$loonConfig && !$plainUris) {

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ConfigSave;
+use App\Services\SubscriptionUserAgents;
 use App\Models\SubscribeTemplate;
 use App\Services\LoonTemplate;
 use App\Services\MailService;
@@ -119,6 +120,10 @@ class ConfigController extends Controller
                 'currency' => admin_setting('currency', 'CNY'),
                 'currency_symbol' => admin_setting('currency_symbol', '¥'),
                 'ticket_must_wait_reply' => (bool) admin_setting('ticket_must_wait_reply', 0),
+            ],
+            'subscribe_ua' => [
+                'rules' => SubscriptionUserAgents::rulesText(),
+                'templates' => array_keys(SubscriptionUserAgents::TEMPLATES),
             ],
             'subscribe' => [
                 'loon_full_config_enable' => (bool) admin_setting('loon_full_config_enable', false),
