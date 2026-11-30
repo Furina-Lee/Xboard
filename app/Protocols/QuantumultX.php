@@ -8,12 +8,13 @@ use App\Models\Server;
 
 class QuantumultX extends AbstractProtocol
 {
-    public $flags = ['quantumult%20x', 'quantumult-x'];
+    public $flags = ['quantumult%20x', 'quantumult-x', 'quantumult x'];
     public $allowedProtocols = [
         Server::TYPE_SHADOWSOCKS,
         Server::TYPE_VMESS,
         Server::TYPE_VLESS,
         Server::TYPE_TROJAN,
+        Server::TYPE_HYSTERIA,
         Server::TYPE_ANYTLS,
         Server::TYPE_SOCKS,
         Server::TYPE_HTTP,
@@ -24,12 +25,14 @@ class QuantumultX extends AbstractProtocol
         $servers = $this->servers;
         $user = $this->user;
         $uri = '';
+        $supportsHysteria2 = $this->clientVersion && version_compare($this->clientVersion, '1.9.0', '>=');
         foreach ($servers as $item) {
             $uri .= match ($item['type']) {
                 Server::TYPE_SHADOWSOCKS => self::buildShadowsocks($item['password'], $item),
                 Server::TYPE_VMESS => self::buildVmess($item['password'], $item),
                 Server::TYPE_VLESS => self::buildVless($item['password'], $item),
                 Server::TYPE_TROJAN => self::buildTrojan($item['password'], $item),
+                Server::TYPE_HYSTERIA => $supportsHysteria2 ? self::buildHysteria2($item['password'], $item) : '',
                 Server::TYPE_ANYTLS => self::buildAnyTLS($item['password'], $item),
                 Server::TYPE_SOCKS => self::buildSocks5($item['password'], $item),
                 Server::TYPE_HTTP => self::buildHttp($item['password'], $item),
@@ -198,6 +201,43 @@ class QuantumultX extends AbstractProtocol
         self::applyCommonSettings($config, $server);
 
         return implode(',', array_filter($config)) . "\r\n";
+    }
+
+    public static function buildHysteria2($password, $server): string
+    {
+        $settings = data_get($server, 'protocol_settings', []);
+        if ((int) data_get($settings, 'version', 2) !== 2) {
+            return '';
+        }
+
+        $addr = Helper::wrapIPv6($server['host']);
+        $config = [
+            "hysteria2={$addr}:{$server['port']}",
+            "password={$password}",
+        ];
+
+        if (data_get($settings, 'obfs.open') && ($secret = data_get($settings, 'obfs.password'))) {
+            $config[] = "salamander-password={$secret}";
+        }
+        $ports = $server['ports'] ?? '';
+        if (preg_match('/\A[0-9]{1,5}-[0-9]{1,5}\z/', $ports)) {
+            $config[] = "port-hopping={$ports}";
+            $interval = (int) data_get($settings, 'hop_interval', 0);
+            if ($interval > 0) {
+                $config[] = "port-hopping-interval={$interval}";
+            }
+        }
+        if ($serverName = data_get($settings, 'tls.server_name')) {
+            $config[] = "tls-host={$serverName}";
+        }
+        $config[] = 'tls-verification=' . (data_get($settings, 'tls.allow_insecure') ? 'false' : 'true');
+        $config[] = 'udp-relay=true';
+        if ($down = data_get($settings, 'bandwidth.down')) {
+            $config[] = "download-bandwidth={$down}";
+        }
+        $config[] = "tag={$server['name']}";
+
+        return implode(', ', $config) . "\r\n";
     }
 
     public static function buildAnyTLS($password, $server)
