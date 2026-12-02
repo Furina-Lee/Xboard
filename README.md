@@ -273,3 +273,5 @@ bash migrate-to-mx-mundo.sh --upgrade --dry-run \
 docker build -f .docker/test/Dockerfile -t xboard-tests .
 docker run --rm --network none xboard-tests
 ```
+
+[TLS 证书固定与 AnyTLS 客户端指纹配置](docs/en/operations/tls-certificate-pinning.md)
