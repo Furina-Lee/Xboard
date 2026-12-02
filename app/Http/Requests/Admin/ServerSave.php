@@ -211,6 +211,7 @@ class ServerSave extends FormRequest
             'anytls' => array_merge(
                 $rules,
                 $this->buildTlsObjectRules(includeRoot: true),
+                self::UTLS_RULES,
             ),
             'mx' => array_merge(
                 $rules,
