@@ -101,6 +101,7 @@ class TicketService
                 'template_value' => [
                     'name' => admin_setting('app_name', 'XBoard'),
                     'url' => admin_setting('app_url'),
+                    'content_mode' => 'text',
                     'content' => "主题：{$ticket->subject}\r\n回复内容：{$ticketMessage->message}"
                 ]
             ]);
