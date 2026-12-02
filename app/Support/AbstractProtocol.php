@@ -93,6 +93,14 @@ abstract class AbstractProtocol
     }
 
     /**
+     * 在序列化或返回前过滤已生成的订阅配置
+     */
+    protected function filterConfig(array|string $config): array|string
+    {
+        return HookManager::filter('protocol.config.generated', $config, $this->user, static::class, $this->clientName, $this->clientVersion);
+    }
+
+    /**
      * 根据客户端版本过滤不兼容的服务器
      *
      * @return array
