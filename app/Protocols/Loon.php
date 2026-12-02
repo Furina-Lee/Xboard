@@ -45,7 +45,7 @@ class Loon extends AbstractProtocol
     {
         $user = $this->user;
 
-        return response($content)
+        return response($this->filterConfig($content))
             ->header('content-type', 'text/plain')
             ->header('Subscription-Userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}");
     }
