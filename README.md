@@ -264,3 +264,12 @@ bash migrate-to-mx-mundo.sh --upgrade --dry-run \
 - [已有部署迁移补充说明](./docs/en/installation/migrate-existing-compose.md)
 - [GitHub Actions 构建记录](https://github.com/Furina-Lee/Xboard/actions/workflows/docker-publish.yml)
 - [GitHub Container Registry](https://github.com/Furina-Lee/Xboard/pkgs/container/xboard)
+
+## 运行测试
+
+在仓库根目录构建测试镜像。修改源码后重新构建，运行时可追加 PHPUnit 参数筛选用例。
+
+```bash
+docker build -f .docker/test/Dockerfile -t xboard-tests .
+docker run --rm --network none xboard-tests
+```
