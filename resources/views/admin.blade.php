@@ -75,7 +75,9 @@
     @endforeach
     <script src="{{ asset('js/admin-loon-translations.js') }}?v={{ $version }}"></script>
     @foreach($scripts as $js)
-      <script type="module" crossorigin src="/assets/admin/{{ $js }}"></script>
+      <script type="module" crossorigin src="{{ $js === \App\Http\Controllers\AdminFrontendAssetController::UPSTREAM_ENTRY
+          ? \App\Http\Controllers\AdminFrontendAssetController::ENTRY_URL
+          : '/assets/admin/' . $js }}"></script>
     @endforeach
   @else
     {{-- Fallback: hardcoded paths for backward compatibility --}}
