@@ -2,21 +2,19 @@
 
 namespace App\Support;
 
-use App\Models\Server;
-
 final class CertificatePin
 {
     public const FIELD = 'certificate_sha256';
 
     public const TLS_REQUIREMENTS = [
-        Server::TYPE_VMESS => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
-        Server::TYPE_VLESS => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
-        Server::TYPE_HTTP => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
-        Server::TYPE_SOCKS => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
-        Server::TYPE_TROJAN => ['field' => 'tls', 'values' => ['1'], 'default' => 1],
-        Server::TYPE_ANYTLS => null,
-        Server::TYPE_HYSTERIA => ['field' => 'version', 'values' => ['1', '2'], 'default' => 2],
-        Server::TYPE_TUIC => ['field' => 'version', 'values' => ['4', '5'], 'default' => 5],
+        'vmess' => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
+        'vless' => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
+        'http' => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
+        'socks' => ['field' => 'tls', 'values' => ['1'], 'default' => 0],
+        'trojan' => ['field' => 'tls', 'values' => ['1'], 'default' => 1],
+        'anytls' => null,
+        'hysteria' => ['field' => 'version', 'values' => ['1', '2'], 'default' => 2],
+        'tuic' => ['field' => 'version', 'values' => ['4', '5'], 'default' => 5],
     ];
 
     public static function normalize(mixed $value): ?string

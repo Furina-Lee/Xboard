@@ -10,7 +10,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  subscription-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build isolated PHPUnit environment
+        run: docker build -f .docker/test/Dockerfile -t xboard-tests .
+      - name: Check subscription compatibility
+        run: docker run --rm --network none xboard-tests --filter 'RealityX25519Mlkem768Test|CertificatePinTest|AnyTlsFingerprintTest|PinnedSubscriptionTest|SubscriptionConfigHookTest'
+
   publish:
+    needs: subscription-tests
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:

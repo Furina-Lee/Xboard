@@ -6,7 +6,7 @@ $manifestFile = $root . '/manifest.json';
 $manifest = json_decode(file_get_contents($manifestFile), true, 512, JSON_THROW_ON_ERROR);
 $entry = $manifest['index.html']['file'];
 $source = file_get_contents($root . '/' . $entry);
-if (str_contains($source, 'const xboardInstallerInstanceLabels =')) {
+if (str_contains($source, 'function withCertificatePinSchemas(')) {
     exit(0);
 }
 if (str_contains($source, 'function xboardGenerateMc1Template(')) {
@@ -123,6 +123,9 @@ $source = replaceOnce($source, '      field("node_installer_version", "XBOARD_NO
     '      field("node_installer_version", "XBOARD_NODE_INSTALLER_VERSION", "text", 128),' . "\n"
     . '      field("node_installer_instance", instanceCopy[0], "text", 32),' . "\n"
     . '      Q.jsx("p", {className:"text-sm text-muted-foreground", children:instanceCopy[1]}),');
+
+require_once __DIR__ . '/patch-admin-certificate-pin.php';
+$source = patchCertificatePinForm($source);
 
 $name = 'assets/index-mc1-' . substr(hash('sha256', $source), 0, 12) . '.js';
 file_put_contents($root . '/' . $name, $source);
