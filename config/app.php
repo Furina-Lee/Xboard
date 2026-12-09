@@ -191,5 +191,7 @@ return [
     | The only modification by laravel config
     |
     */
-    'version' => '1.0.0'
+    'version' => is_file(base_path('RELEASE_NUMBER'))
+        ? trim(file_get_contents(base_path('RELEASE_NUMBER')))
+        : '1.0.0'
 ];

@@ -41,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
       - uses: docker/setup-qemu-action@v3
@@ -63,8 +64,8 @@ jobs:
             type=sha,format=long,prefix=${{ matrix.legacy }}-
       - name: Set application version
         run: |
-          version="$(date -u +%Y%m%d)-$(git rev-parse --short HEAD)"
-          sed -i -E "s/('version' => ')[^']+(')/\1${version}\2/" config/app.php
+          git rev-list --first-parent --count HEAD > RELEASE_NUMBER
+          grep -Ex '[1-9][0-9]*' RELEASE_NUMBER
       - uses: docker/build-push-action@v6
         with:
           context: .

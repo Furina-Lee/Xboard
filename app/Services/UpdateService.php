@@ -24,6 +24,11 @@ class UpdateService
      */
     public function getCurrentVersion(): string
     {
+        $version = config('app.version');
+        if (ctype_digit((string) $version)) {
+            return (string) $version;
+        }
+
         $date = Cache::get(self::CACHE_VERSION_DATE) ?? date('Ymd');
         $hash = Cache::rememberForever(self::CACHE_VERSION, function () {
             return $this->getCurrentCommit();
@@ -36,6 +41,10 @@ class UpdateService
      */
     public function updateVersionCache(): void
     {
+        if (ctype_digit((string) config('app.version'))) {
+            return;
+        }
+
         try {
             $result = Process::run('git log -1 --format=%cd:%H --date=format:%Y%m%d');
             if ($result->successful()) {
