@@ -33,6 +33,8 @@
 
 在 **系统配置 → 节点设置 → 节点安装源** 可覆盖安装脚本地址及版本，也可设置生成命令时使用的节点实例名称。清空这些字段后，面板使用部署默认值。如果部署的 `.env` 设置了 `XBOARD_NODE_INSTALLER_URL`、`XBOARD_NODE_INSTALLER_VERSION` 或 `XBOARD_NODE_INSTALLER_INSTANCE`，面板会使用相应的部署值。
 
+在 Alpine Linux（OpenRC）主机上，复制「服务器管理」生成的命令即可在 root 的默认 shell 执行。命令会自动安装 Bash、curl 和 CA 证书。非 root 用户需要 sudo 或 doas 权限。使用旧版自定义安装地址或固定版本时，请先确认脚本支持 Alpine。
+
 节点机的安装、升级、旧版迁移、多实例和运行验收见 [MX-WebSocket-Node 部署文档](https://github.com/Furina-Lee/MX-WebSocket-Node/blob/dev/README.md)。
 
 ## 订阅与 MX 配置

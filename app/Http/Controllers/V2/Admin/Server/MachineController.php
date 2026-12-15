@@ -237,8 +237,16 @@ class MachineController extends Controller
             throw new ApiException('XBOARD_NODE_INSTALLER_VERSION 格式无效。');
         }
 
+        // Keep credentials as positional arguments and download fully before running Bash.
+        $bootstrap = 'elevate=; '
+            . 'if [ "$(id -u)" != 0 ]; then if command -v sudo >/dev/null; then elevate=sudo; elif command -v doas >/dev/null; then elevate=doas; else echo "Please run as root" >&2; exit 1; fi; fi; '
+            . 'if [ -f /etc/alpine-release ]; then $elevate apk add --no-cache bash curl ca-certificates || exit 1; fi; '
+            . 'installer=$(curl -fsSL --proto =https --proto-redir =https -- "$1") || exit 1; shift; [ -n "$installer" ] || exit 1; '
+            . '$elevate bash -c "$installer" -- "$@"';
+
         return sprintf(
-            'curl -fsSL --proto =https --proto-redir =https -- %s | sudo bash -s -- --mode machine --panel %s --token %s --machine-id %d',
+            'sh -c %s -- %s --mode machine --panel %s --token %s --machine-id %d',
+            escapeshellarg($bootstrap),
             escapeshellarg($installerUrl),
             escapeshellarg($panelUrl),
             escapeshellarg($machine->token),
