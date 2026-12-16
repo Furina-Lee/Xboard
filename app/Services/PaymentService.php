@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\ApiException;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Services\Plugin\PluginManager;
 use App\Services\Plugin\HookManager;
@@ -77,6 +78,31 @@ class PaymentService
         if (!$this->config['enable'])
             throw new ApiException('gate is not enable');
         return $this->payment->notify($params);
+    }
+
+    public function recheckEpay(EpayVerification $check, int $attempt): array|false
+    {
+        if ($this->configuredMethod !== 'EPay' || $this->method !== 'EPay' || !$this->config['enable']) {
+            return false;
+        }
+        return $check->verify($this->config, $attempt);
+    }
+
+    public static function completeNotification(array $verify): bool
+    {
+        $check = $verify['epay_verification'] ?? null;
+        unset($verify['epay_verification']);
+        HookManager::call('payment.notify.verified', $verify);
+        $order = Order::where('trade_no', $verify['trade_no'])->first();
+        if (!$order) {
+            return false;
+        }
+        if ((int) $order->status !== Order::STATUS_PENDING) {
+            return $check === null || $check->matches($order);
+        }
+
+        $guard = $check ? $check->matches(...) : null;
+        return (new OrderService($order))->paid($verify['callback_no'], $guard, notify: true);
     }
 
     public function pay($order)
