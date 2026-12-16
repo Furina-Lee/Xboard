@@ -53,7 +53,14 @@ class PaymentService
             $this->config['notify_domain'] = $payment['notify_domain'] ?? '';
         }
 
+        // Queue workers do not pass through the HTTP plugin middleware.
+        $this->pluginManager->initializeEnabledPlugins();
         $paymentMethods = $this->getAvailablePaymentMethods();
+        // Keep saved EPays methods usable when the former upload has been removed.
+        if ($method === 'EPays' && $this->configuredMethod === 'EPays'
+            && !isset($paymentMethods['EPays']) && isset($paymentMethods['EPay'])) {
+            $paymentMethods['EPays'] = $paymentMethods['EPay'];
+        }
         if (isset($paymentMethods[$this->method])) {
             $pluginCode = $paymentMethods[$this->method]['plugin_code'];
             $paymentPlugins = $this->pluginManager->getEnabledPaymentPlugins();
@@ -82,7 +89,8 @@ class PaymentService
 
     public function recheckEpay(EpayVerification $check, int $attempt): array|false
     {
-        if ($this->configuredMethod !== 'EPay' || $this->method !== 'EPay' || !$this->config['enable']) {
+        if (!in_array($this->method, ['EPay', 'EPays'], true)
+            || $this->configuredMethod !== $this->method || !$this->config['enable']) {
             return false;
         }
         return $check->verify($this->config, $attempt);
@@ -164,6 +172,10 @@ class PaymentService
         $instance = new self('temp');
         $methods = $instance->getAvailablePaymentMethods();
 
+        if (isset($methods['EPay']) && !isset($methods['EPays'])
+            && Payment::where('payment', 'EPays')->exists()) {
+            $methods['EPays'] = $methods['EPay'];
+        }
         return array_keys($methods);
     }
 }

@@ -78,12 +78,15 @@ class PluginManager
             return $this->loadedPlugins[$pluginCode];
         }
 
-        $pluginClass = $this->getPluginNamespace($pluginCode) . '\\Plugin';
+        // Existing EPays channels keep their registration and callback URLs.
+        // Load the merged core implementation even if the uploaded copy still exists.
+        $implementation = $pluginCode === 'epays' ? 'epay' : $pluginCode;
+        $pluginClass = $this->getPluginNamespace($implementation) . '\\Plugin';
 
         // Resolve core/user precedence before Composer can autoload an older
         // installed copy from plugins/.
         if (!class_exists($pluginClass, false)) {
-            $pluginFile = $this->getPluginPath($pluginCode) . '/Plugin.php';
+            $pluginFile = $this->getPluginPath($implementation) . '/Plugin.php';
             if (!File::exists($pluginFile)) {
                 Log::warning("Plugin class file not found: {$pluginFile}");
                 Plugin::query()->where('code', $pluginCode)->delete();

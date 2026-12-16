@@ -33,7 +33,11 @@ final class RecheckEpayPayment implements ShouldQueue, ShouldBeUnique
         if (!$order || (int) $order->status !== Order::STATUS_PENDING || !$this->check->matches($order)) {
             return;
         }
-        $payment = new PaymentService('EPay', $this->check->paymentId);
+        $method = $order->payment?->payment;
+        if (!in_array($method, ['EPay', 'EPays'], true)) {
+            return;
+        }
+        $payment = new PaymentService($method, $this->check->paymentId);
         $verified = $payment->recheckEpay($this->check, $this->attempt);
         if ($verified && !PaymentService::completeNotification($verified)) {
             throw new \RuntimeException('EPay settlement failed.');
