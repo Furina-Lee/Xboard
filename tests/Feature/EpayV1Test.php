@@ -147,6 +147,24 @@ class EpayV1Test extends TestCase
         $this->checkout();
     }
 
+    public function test_saved_epays_mapi_config_still_shows_qr_with_only_core_enabled(): void
+    {
+        request()->server->set('REMOTE_ADDR', '192.0.2.50');
+        $this->payment->update([
+            'payment' => 'EPays',
+            'config' => ['interface' => 'mapi', 'type' => 'alipay'] + $this->payment->config,
+        ]);
+        $form = (new PaymentService('EPays', $this->payment->id))->form();
+        $this->assertSame('mapi', $form['interface']['value']);
+        $this->assertSame('alipay', $form['type']['value']);
+        $this->respond(['qrcode' => 'https://gateway.invalid/qr']);
+        $this->assertSame(['type' => 0, 'data' => 'https://gateway.invalid/qr'], $this->checkout('EPays'));
+        parse_str((string) $this->history[0]['request']->getBody(), $fields);
+        $this->assertSame('pc', $fields['device']);
+        $this->assertStringEndsWith('/notify/EPays/' . $this->payment->uuid, $fields['notify_url']);
+        $this->assertSame(Order::STATUS_PENDING, $this->order->refresh()->status);
+    }
+
     public static function enabledRegistrations(): array
     {
         return [[['epay']], [['epays']], [['epay', 'epays']]];
@@ -176,6 +194,9 @@ class EpayV1Test extends TestCase
             Request::create('/', 'POST', $this->notification()));
         $this->assertNotSame('success', $reply);
         $this->assertSame(Order::STATUS_PENDING, $this->order->refresh()->status);
+        // The retry runs in a different worker with no request-scoped registrations.
+        HookManager::reset();
+        $this->app->instance(PluginManager::class, new PluginManager());
         $this->respond();
         Bus::dispatched(RecheckEpayPayment::class)->sole()->handle();
         $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);

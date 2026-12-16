@@ -53,6 +53,8 @@ class PaymentService
             $this->config['notify_domain'] = $payment['notify_domain'] ?? '';
         }
 
+        // Queue workers do not pass through the HTTP plugin middleware.
+        $this->pluginManager->initializeEnabledPlugins();
         $paymentMethods = $this->getAvailablePaymentMethods();
         // Keep saved EPays methods usable when the former upload has been removed.
         if ($method === 'EPays' && $this->configuredMethod === 'EPays'
