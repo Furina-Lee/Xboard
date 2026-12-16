@@ -4,6 +4,7 @@ namespace Plugin\Epay;
 
 use App\Services\Plugin\AbstractPlugin;
 use App\Contracts\PaymentInterface;
+use App\Services\EpayVerification;
 
 class Plugin extends AbstractPlugin implements PaymentInterface
 {
@@ -29,7 +30,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'label' => '支付网关地址',
                 'type' => 'string',
                 'required' => true,
-                'description' => '请填写完整的支付网关地址，包括协议（http或https）'
+                'description' => '填写彩虹易支付 V1 的 HTTPS 网关根地址，需支持单笔订单查询。'
             ],
             'pid' => [
                 'label' => '商户ID',
@@ -73,7 +74,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
         return [
             'type' => 1,
-            'data' => $this->getConfig('url') . '/submit.php?' . http_build_query($params)
+            'data' => EpayVerification::gateway($this->getConfig('url')) . '/submit.php?' . http_build_query($params)
         ];
     }
 
@@ -110,9 +111,6 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return false;
         }
 
-        return [
-            'trade_no' => $params['out_trade_no'],
-            'callback_no' => $params['trade_no']
-        ];
+        return EpayVerification::fromSignedNotification($this->config, $params);
     }
 }

@@ -323,13 +323,16 @@ class OrderService
         }
     }
 
-    public function paid(string $callbackNo)
+    public function paid(string $callbackNo, ?\Closure $guard = null, bool $notify = false)
     {
         try {
-            [$order, $shouldDispatch] = DB::transaction(function () use ($callbackNo) {
+            [$order, $shouldDispatch] = DB::transaction(function () use ($callbackNo, $guard) {
                 $order = $this->lockCurrentOrder();
                 if (!$order) {
                     throw new \RuntimeException('Order not found.');
+                }
+                if ($guard && !$guard($order)) {
+                    throw new \RuntimeException('Order changed during payment verification.');
                 }
                 if ((int) $order->status !== Order::STATUS_PENDING) {
                     return [$order, false];
@@ -349,6 +352,9 @@ class OrderService
 
             if ($shouldDispatch) {
                 OrderHandleJob::dispatchSync($order->trade_no);
+                if ($notify) {
+                    HookManager::call('payment.notify.success', $order);
+                }
             }
         } catch (\Exception $e) {
             Log::error($e);
