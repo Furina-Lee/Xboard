@@ -35,7 +35,7 @@ final readonly class EpayVerification
             || isset($parts['query']) || isset($parts['fragment']) || str_contains($url, '\\')) {
             throw new ApiException('请配置有效的 HTTPS 易支付网关地址。');
         }
-        return preg_replace('~/submit\.php$~i', '', $url);
+        return preg_replace('~/(?:submit|mapi)\.php$~i', '', $url);
     }
 
     private static function cents(mixed $amount): ?int

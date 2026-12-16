@@ -64,6 +64,125 @@ class EpayV1Test extends TestCase
         $this->app->instance(Client::class, new Client(['handler' => $stack]));
     }
 
+    private function checkout(string $method = 'EPay'): array
+    {
+        return (new PaymentService($method, $this->payment->id))->pay([
+            'trade_no' => $this->order->trade_no,
+            'total_amount' => 1005,
+            'user_id' => 1,
+            'stripe_token' => null,
+        ]);
+    }
+
+    public function test_default_form_and_submit_still_work_without_type(): void
+    {
+        $service = new PaymentService('EPay', $this->payment->id);
+        $this->assertSame('submit', $service->form()['interface']['value']);
+        $result = $this->checkout();
+        $this->assertSame(1, $result['type']);
+        $this->assertStringStartsWith('https://gateway.invalid/shop/submit.php?', $result['data']);
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_mapi_checkout_uses_server_request_and_requires_independent_confirmation(): void
+    {
+        $this->payment->update(['config' => [
+            'interface' => 'mapi', 'type' => 'wxpay', 'url' => 'https://gateway.invalid/shop/mapi.php',
+        ] + $this->payment->config]);
+        request()->server->set('REMOTE_ADDR', '192.0.2.11');
+        request()->headers->set('User-Agent', 'Mobile Safari');
+        $this->respond(['qrcode' => 'weixin://wxpay/test']);
+        $this->assertSame(['type' => 0, 'data' => 'weixin://wxpay/test'], $this->checkout());
+        $this->assertSame(Order::STATUS_PENDING, $this->order->refresh()->status);
+        $request = $this->history[0]['request'];
+        $this->assertSame('POST', $request->getMethod());
+        $this->assertSame('https://gateway.invalid/shop/mapi.php', (string) $request->getUri());
+        parse_str((string) $request->getBody(), $fields);
+        $this->assertSame('192.0.2.11', $fields['clientip']);
+        $this->assertSame('mobile', $fields['device']);
+        $this->assertSame('wxpay', $fields['type']);
+        $this->assertSame('10.05', $fields['money']);
+        $this->assertSame('local-order', $fields['out_trade_no']);
+        $this->assertStringEndsWith('/notify/EPay/' . $this->payment->uuid, $fields['notify_url']);
+        $this->assertArrayNotHasKey('key', $fields);
+        $sign = $fields['sign'];
+        unset($fields['sign'], $fields['sign_type']);
+        ksort($fields);
+        $this->assertSame(md5(urldecode(http_build_query($fields)) . 'fixture-only'), $sign);
+        $this->respond(['status' => 0]);
+        $this->assertNotSame('success', $this->notify());
+        $this->assertSame('/shop/api.php', $this->history[1]['request']->getUri()->getPath());
+        $this->assertSame(Order::STATUS_PENDING, $this->order->refresh()->status);
+    }
+
+    public static function mapiResponses(): array
+    {
+        return [
+            [['code' => '1', 'payurl' => 'https://gateway.invalid/pay'], 'https://gateway.invalid/pay'],
+            [['code' => 1, 'urlscheme' => 'weixin://dl/test'], 'weixin://dl/test'],
+            [['code' => 0, 'qrcode' => 'unused'], null],
+            [['code' => 1, 'qrcode' => ''], null],
+            [['code' => 1, 'payurl' => 'http://gateway.invalid/pay'], null],
+            [['code' => 1, 'urlscheme' => 'unknown://invalid'], null],
+        ];
+    }
+
+    #[DataProvider('mapiResponses')]
+    public function test_mapi_response_handling(array $data, ?string $expected): void
+    {
+        request()->server->set('REMOTE_ADDR', '192.0.2.50');
+        $this->payment->update(['config' => ['interface' => 'mapi', 'type' => 'alipay'] + $this->payment->config]);
+        $this->respond($data);
+        if ($expected === null) {
+            $this->expectException(ApiException::class);
+        }
+        $this->assertSame(['type' => 1, 'data' => $expected], $this->checkout());
+    }
+
+    public function test_mapi_requires_channel_before_checkout(): void
+    {
+        $this->payment->update(['config' => ['interface' => 'mapi'] + $this->payment->config]);
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('mapi 支付需要配置支付类型。');
+        $this->checkout();
+    }
+
+    public static function enabledRegistrations(): array
+    {
+        return [[['epay']], [['epays']], [['epay', 'epays']]];
+    }
+
+    #[DataProvider('enabledRegistrations')]
+    public function test_legacy_channel_uses_merged_plugin_and_keeps_its_callback_and_retries(array $codes): void
+    {
+        Bus::fake([OrderHandleJob::class, RecheckEpayPayment::class]);
+        config(['queue.default' => 'redis']);
+        $this->payment->update(['payment' => 'EPays']);
+        $this->app->instance('hook.filters', []);
+        $manager = new PluginManager();
+        $this->app->instance(PluginManager::class, $manager);
+        \App\Models\Plugin::query()->update(['is_enabled' => false]);
+        foreach ($codes as $code) {
+            \App\Models\Plugin::updateOrCreate(['code' => $code], [
+                'version' => '1.0.0', 'name' => $code, 'type' => 'payment', 'is_enabled' => true,
+            ]);
+        }
+        $this->assertContains('EPays', PaymentService::getAllPaymentMethodNames());
+        $checkout = $this->checkout('EPays');
+        parse_str(parse_url($checkout['data'], PHP_URL_QUERY), $fields);
+        $this->assertStringEndsWith('/notify/EPays/' . $this->payment->uuid, $fields['notify_url']);
+        $this->respond(['status' => 0]);
+        $reply = (new PaymentController())->notify('EPays', $this->payment->uuid,
+            Request::create('/', 'POST', $this->notification()));
+        $this->assertNotSame('success', $reply);
+        $this->assertSame(Order::STATUS_PENDING, $this->order->refresh()->status);
+        $this->respond();
+        Bus::dispatched(RecheckEpayPayment::class)->sole()->handle();
+        $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
+        Bus::assertDispatchedSync(OrderHandleJob::class, 1);
+        $this->assertCount(2, $this->history);
+    }
+
     private function notification(array $fields = []): array
     {
         $fields += [

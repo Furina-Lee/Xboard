@@ -2,7 +2,7 @@
     "name": "EPay",
     "code": "epay",
     "type": "payment",
-    "version": "1.0.0",
-    "description": "EPay payment plugin",
-    "author": "XBoard Team"
+    "version": "1.1.0",
+    "description": "彩虹易支付 V1 · 收银台、扫码支付与服务端查单",
+    "author": "XBoard Team / Furina Cloud"
 }
