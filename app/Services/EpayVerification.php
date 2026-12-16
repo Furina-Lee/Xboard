@@ -137,7 +137,7 @@ final readonly class EpayVerification
             }
             $data = json_decode((string) $response->getBody(), true, 16, JSON_BIGINT_AS_STRING | JSON_THROW_ON_ERROR);
             return is_array($data) ? $data : null;
-        } catch (\Throwable) {
+        } catch (\Exception) {
             return null;
         }
     }
