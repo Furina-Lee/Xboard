@@ -137,12 +137,14 @@ class PaymentService
         $form = $this->payment->form();
         $result = [];
         foreach ($form as $key => $field) {
+            $value = $this->config[$key] ?? $field['default'] ?? '';
+            $hidden = ($field['sensitive'] ?? false) && $value !== '';
             $result[$key] = [
                 'type' => $field['type'],
                 'label' => $field['label'] ?? '',
-                'placeholder' => $field['placeholder'] ?? '',
+                'placeholder' => $hidden ? '已配置。商户和网关不变时留空保留原私钥。' : ($field['placeholder'] ?? ''),
                 'description' => $field['description'] ?? '',
-                'value' => $this->config[$key] ?? $field['default'] ?? '',
+                'value' => $hidden ? '' : $value,
                 'options' => $field['select_options'] ?? $field['options'] ?? []
             ];
         }

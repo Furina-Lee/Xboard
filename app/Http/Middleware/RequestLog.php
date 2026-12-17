@@ -26,11 +26,16 @@ class RequestLog
             $action = $this->resolveAction($request->path());
             $data = collect($request->all())->except(self::SENSITIVE_KEYS)->toArray();
 
+            $paymentSave = $request->is('*/payment/save');
+            if ($paymentSave) {
+                unset($data['config']);
+            }
+
             AdminAuditLog::insert([
                 'admin_id' => $admin->id,
                 'action' => $action,
                 'method' => $request->method(),
-                'uri' => $request->getRequestUri(),
+                'uri' => $paymentSave ? $request->getPathInfo() : $request->getRequestUri(),
                 'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
                 'ip' => $request->getClientIp(),
                 'created_at' => time(),

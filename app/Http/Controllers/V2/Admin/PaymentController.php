@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Payment;
+use App\Services\EpayProtocol;
 use App\Services\PaymentService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -31,6 +32,11 @@ class PaymentController extends Controller
             if ($v->notify_domain) {
                 $parseUrl = parse_url($notifyUrl);
                 $notifyUrl = $v->notify_domain . $parseUrl['path'];
+            }
+            if (in_array($v->payment, ['EPay', 'EPays'], true) && is_array($v->config)) {
+                $config = $v->config;
+                unset($config['merchant_private_key']);
+                $v->config = $config;
             }
             $payments[$k]['notify_url'] = $notifyUrl;
         }
@@ -79,20 +85,29 @@ class PaymentController extends Controller
             'handling_fee_fixed.integer' => '固定手续费格式有误',
             'handling_fee_percent.between' => '百分比手续费范围须在0-100之间'
         ]);
+        $payment = null;
         if ($request->input('id')) {
             $payment = Payment::find($request->input('id'));
             if (!$payment)
                 return $this->fail([400202, '支付方式不存在']);
-            try {
-                $payment->update($params);
-            } catch (\Exception $e) {
-                Log::error($e);
-                return $this->fail([500, '保存失败']);
-            }
-            return $this->success(true);
         }
-        $params['uuid'] = Helper::randomChar(8);
-        if (!Payment::create($params)) {
+        if (in_array($params['payment'], ['EPay', 'EPays'], true)) {
+            $saved = $payment?->payment === $params['payment'] ? $payment->config : [];
+            if (!is_array($params['config'])) {
+                throw new ApiException('易支付配置格式错误。');
+            }
+            $params['config'] = EpayProtocol::forStorage($params['config'], is_array($saved) ? $saved : []);
+        }
+        try {
+            if ($payment) {
+                $payment->update($params);
+            } else {
+                $params['uuid'] = Helper::randomChar(8);
+                Payment::create($params);
+            }
+        } catch (\Exception $e) {
+            // SQL exception messages may include the full payment configuration.
+            Log::error('Payment configuration save failed', ['exception' => $e::class]);
             return $this->fail([500, '保存失败']);
         }
         return $this->success(true);

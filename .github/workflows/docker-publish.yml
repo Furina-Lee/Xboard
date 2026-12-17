@@ -19,7 +19,7 @@ jobs:
       - name: Build isolated PHPUnit environment
         run: docker build -f .docker/test/Dockerfile -t xboard-tests .
       - name: Check EPay settlement and order processing
-        run: docker run --rm --network none xboard-tests --filter 'EpayV1Test|OrderServiceConcurrencyTest'
+        run: docker run --rm --network none xboard-tests --filter 'EpayV1Test|EpayV2Test|OrderServiceConcurrencyTest'
       - name: Check subscription compatibility
         run: docker run --rm --network none xboard-tests --filter 'RealityX25519Mlkem768Test|CertificatePinTest|AnyTlsFingerprintTest|PinnedSubscriptionTest|SubscriptionConfigHookTest'
 
