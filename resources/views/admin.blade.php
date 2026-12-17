@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 @php
+    $experimentalFeatures = \App\Support\ExperimentalFeatures::enabled();
     $adminThemes = app(\App\Services\AdminThemeService::class);
     $selectedAdminTheme = $adminThemes->selected();
     $builtinAdminThemes = $adminThemes->builtin();
@@ -16,6 +17,7 @@
   <script>
     window.settings = {
       base_url: "/",
+      experimental_features: @json($experimentalFeatures),
       title: "{{ $title }}",
       version: "{{ $version }}",
       logo: "{{ $logo }}",
@@ -97,6 +99,10 @@
   <link rel="stylesheet" href="{{ asset('css/admin-theme-picker.css') }}?v={{ $version }}" />
   <script src="{{ asset('js/admin-theme-picker.js') }}?v={{ $version }}" defer></script>
   <link rel="stylesheet" href="{{ asset('css/admin-node-installer.css') }}?v={{ $version }}" />
+  @if($experimentalFeatures)
+    <link rel="stylesheet" href="{{ asset('css/admin-experimental.css') }}?v={{ $version }}" />
+    <script src="{{ asset('js/admin-experimental.js') }}?v={{ $version }}" defer></script>
+  @endif
 </head>
 
 <body>

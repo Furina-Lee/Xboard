@@ -259,8 +259,15 @@ class EpayV2Test extends TestCase
         Bus::assertDispatchedSync(OrderHandleJob::class, 1);
     }
 
-    public function test_admin_saves_encrypted_private_key_without_returning_or_logging_it(): void
+    public static function experimentalSettings(): array
     {
+        return ['legacy' => [0], 'experimental' => [1]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('experimentalSettings')]
+    public function test_admin_saves_encrypted_private_key_without_returning_or_logging_it(int $enabled): void
+    {
+        admin_setting(['experimental_features' => $enabled]);
         config(['v2board.app_url' => 'https://panel.invalid']);
         $controller = new AdminPaymentController();
         $fields = ['id' => $this->payment->id, 'name' => 'Test', 'payment' => 'EPay',

@@ -6,6 +6,9 @@ use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Payment;
 use App\Services\EpayProtocol;
+use App\Services\EpayVerification;
+use App\Support\ExperimentalFeatures;
+use App\Support\SecretFields;
 use App\Services\PaymentService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -27,7 +30,11 @@ class PaymentController extends Controller
     public function fetch()
     {
         $payments = Payment::orderBy('sort', 'ASC')->get()->makeVisible('config');
+        $experimental = ExperimentalFeatures::enabled();
         foreach ($payments as $k => $v) {
+            if ($experimental && is_array($v->config)) {
+                $v->config = SecretFields::mask($v->config);
+            }
             $notifyUrl = url("/api/v1/guest/payment/notify/{$v->payment}/{$v->uuid}");
             if ($v->notify_domain) {
                 $parseUrl = parse_url($notifyUrl);
@@ -91,12 +98,32 @@ class PaymentController extends Controller
             if (!$payment)
                 return $this->fail([400202, '支付方式不存在']);
         }
-        if (in_array($params['payment'], ['EPay', 'EPays'], true)) {
-            $saved = $payment?->payment === $params['payment'] ? $payment->config : [];
+        $epay = in_array($params['payment'], ['EPay', 'EPays'], true);
+        $saved = $payment && $payment->payment === $params['payment'] && is_array($payment->config)
+            ? $payment->config : [];
+        if (is_array($params['config'])) {
+            $config = $params['config'];
+            $experimental = ExperimentalFeatures::enabled();
+            $retain = $saved;
+            if ($epay) {
+                // V2 private keys remain exclusively under EpayProtocol's encrypted storage rules.
+                unset($retain['merchant_private_key']);
+                if (($config['merchant_private_key'] ?? null) === SecretFields::MASK) {
+                    $config['merchant_private_key'] = '';
+                }
+                $reuseKey = ($config['key'] ?? null) === SecretFields::MASK || ($experimental && blank($config['key'] ?? null));
+                if ($reuseKey && isset($retain['key']) && ((string) ($retain['pid'] ?? '') !== trim((string) ($config['pid'] ?? ''))
+                    || EpayVerification::gateway($retain['url'] ?? '') !== EpayVerification::gateway($config['url'] ?? ''))) {
+                    $retain = [];
+                }
+            }
+            $params['config'] = SecretFields::restore($config, $retain, $experimental);
+        }
+        if ($epay) {
             if (!is_array($params['config'])) {
                 throw new ApiException('易支付配置格式错误。');
             }
-            $params['config'] = EpayProtocol::forStorage($params['config'], is_array($saved) ? $saved : []);
+            $params['config'] = EpayProtocol::forStorage($params['config'], $saved);
         }
         try {
             if ($payment) {

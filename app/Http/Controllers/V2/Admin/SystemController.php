@@ -116,6 +116,12 @@ class SystemController extends Controller
 
         $total = $builder->count();
         $res = $builder->forPage($current, $pageSize)->get();
+        if (\App\Support\ExperimentalFeatures::enabled()) {
+            foreach ($res as $entry) {
+                $entry->uri = explode('?', $entry->uri, 2)[0];
+                $entry->request_data = \App\Support\AuditLogRedactor::forDisplay($entry->request_data);
+            }
+        }
 
         return response(['data' => $res, 'total' => $total]);
     }

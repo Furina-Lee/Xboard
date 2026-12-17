@@ -3,6 +3,8 @@
 namespace App\Http\Middleware;
 
 use App\Models\AdminAuditLog;
+use App\Support\AuditLogRedactor;
+use App\Support\ExperimentalFeatures;
 use Closure;
 
 class RequestLog
@@ -26,6 +28,15 @@ class RequestLog
             $action = $this->resolveAction($request->path());
             $data = collect($request->all())->except(self::SENSITIVE_KEYS)->toArray();
 
+            $experimental = ExperimentalFeatures::enabled();
+            if ($experimental) {
+                $data = AuditLogRedactor::redact($data);
+                if (str_starts_with($action, 'vps.')) {
+                    // Notes and supplier links are free text. Keep only the asset reference.
+                    $data = array_intersect_key($data, array_flip(['id', 'name', 'provider', 'status', 'USD', 'JPY']));
+                }
+            }
+
             $paymentSave = $request->is('*/payment/save');
             if ($paymentSave) {
                 unset($data['config']);
@@ -35,14 +46,14 @@ class RequestLog
                 'admin_id' => $admin->id,
                 'action' => $action,
                 'method' => $request->method(),
-                'uri' => $paymentSave ? $request->getPathInfo() : $request->getRequestUri(),
+                'uri' => ($paymentSave || $experimental) ? $request->getPathInfo() : $request->getRequestUri(),
                 'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
                 'ip' => $request->getClientIp(),
                 'created_at' => time(),
                 'updated_at' => time(),
             ]);
         } catch (\Throwable $e) {
-            \Log::warning('Audit log write failed: ' . $e->getMessage());
+            \Log::warning('Audit log write failed', ['exception' => $e::class]);
         }
 
         return $response;
@@ -62,4 +73,3 @@ class RequestLog
         return $resource . '.' . $method;
     }
 }
-

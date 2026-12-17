@@ -2,63 +2,73 @@
 
 namespace App\Console\Commands;
 
-use App\Services\ServerService;
+use App\Models\User;
+use App\Services\ServerMonitor;
 use App\Services\TelegramService;
-use App\Utils\CacheKey;
+use App\Support\ExperimentalFeatures;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class CheckServer extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
-    protected $signature = 'check:server';
+    protected $signature = 'check:server {--dry-run : 仅显示预期变化，不发消息或修改记录}';
+    protected $description = '检查主节点心跳，向管理员发送掉线和恢复通知';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = '节点检查任务';
-
-    /**
-     * Create a new command instance.
-     *
-     * @return void
-     */
-    public function __construct()
+    public function handle(): int
     {
-        parent::__construct();
-    }
+        if (!ExperimentalFeatures::enabled()) {
+            return self::SUCCESS;
+        }
+        $dryRun = (bool) $this->option('dry-run');
+        $lock = Cache::lock('experimental:server-check', 270);
+        if (!$lock->get()) {
+            return self::SUCCESS;
+        }
 
-    /**
-     * Execute the console command.
-     *
-     * @return mixed
-     */
-    public function handle()
-    {
-        $this->checkOffline();
-    }
-
-    private function checkOffline()
-    {
-        $servers = ServerService::getAllServers();
-        foreach ($servers as $server) {
-            if ($server['parent_id']) continue;
-            if ($server['last_check_at'] && (time() - $server['last_check_at']) > 1800) {
-                $telegramService = new TelegramService();
-                $message = sprintf(
-                    "节点掉线通知\r\n----\r\n节点名称：%s\r\n节点地址：%s\r\n",
-                    $server['name'],
-                    $server['host']
-                );
-                $telegramService->sendMessageWithAdmin($message);
-                Cache::forget(CacheKey::get(sprintf("SERVER_%s_LAST_CHECK_AT", strtoupper($server['type'])), $server->id));
+        try {
+            $notify = admin_setting('telegram_bot_enable', 0) && filled(admin_setting('telegram_bot_token'))
+                && User::where('is_admin', 1)->whereNotNull('telegram_id')->exists();
+            $snapshots = ServerMonitor::snapshot();
+            $now = time();
+            $rows = [];
+            $events = ['节点掉线通知' => [], '节点恢复通知' => []];
+            foreach ($snapshots as $id => $item) {
+                $node = $item['server'];
+                if ($node->parent_id || !$item['last']) {
+                    continue;
+                }
+                $alerted = $item['alerted'];
+                if (!$item['online'] && !$alerted) {
+                    $events['节点掉线通知'][$id] = sprintf('%s，已 %d 分钟无心跳', $node->name, intdiv($now - $item['last'], 60));
+                } elseif ($item['online'] && $alerted) {
+                    $events['节点恢复通知'][$id] = sprintf('%s，离线约 %d 分钟', $node->name, max(1, intdiv($item['last'] - $alerted, 60)));
+                }
+                $rows[$id] = [
+                    'server_id' => $id,
+                    'last_check_at' => $item['last'],
+                    'alerted_at' => $item['online'] || !$notify ? null : ($alerted ?: $item['last']),
+                ];
             }
+
+            foreach ($events as $title => $lines) {
+                foreach (array_chunk($lines, 10) as $batch) {
+                    $message = $title . "\n" . implode("\n", $batch);
+                    $this->line($message);
+                    if (!$dryRun && $notify) {
+                        (new TelegramService())->sendMessageWithAdmin($message);
+                    }
+                }
+            }
+            if (!$dryRun) {
+                foreach (array_chunk($rows, 200) as $chunk) {
+                    DB::table('v2_server_monitor')->upsert($chunk, ['server_id'], ['last_check_at', 'alerted_at']);
+                }
+                DB::table('v2_server_monitor')->whereIntegerNotInRaw('server_id', array_keys($rows))->delete();
+            }
+            return self::SUCCESS;
+        } finally {
+            $lock->release();
         }
     }
 }

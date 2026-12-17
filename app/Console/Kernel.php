@@ -2,6 +2,7 @@
 
 namespace App\Console;
 
+use App\Support\ExperimentalFeatures;
 use App\Services\Plugin\PluginManager;
 use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
@@ -36,6 +37,11 @@ class Kernel extends ConsoleKernel
         $schedule->command('check:commission')->everyMinute()->onOneServer()->withoutOverlapping(5);
         $schedule->command('check:ticket')->everyMinute()->onOneServer()->withoutOverlapping(5);
         $schedule->command('check:traffic-exceeded')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
+        foreach (['check:server', 'server:sample-online'] as $command) {
+            $schedule->command($command)->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)
+                ->when(fn () => ExperimentalFeatures::enabled());
+        }
+
         // reset
         $schedule->call(fn () => DB::table('node_traffic_reports')
             ->where('received_at', '<', time() - 7 * 86400)->delete())

@@ -24,6 +24,7 @@ class ConfigSave extends FormRequest
         'commission_distribution_l2' => 'nullable|numeric',
         'commission_distribution_l3' => 'nullable|numeric',
         // site
+        'experimental_features' => 'sometimes|boolean',
         'logo' => 'nullable|url',
         'force_https' => '',
         'stop_register' => '',

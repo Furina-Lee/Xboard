@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Exceptions\ApiException;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Support\ExperimentalFeatures;
+use App\Support\SecretFields;
 use App\Services\Plugin\PluginManager;
 use App\Services\Plugin\HookManager;
 
@@ -135,9 +137,10 @@ class PaymentService
     public function form()
     {
         $form = $this->payment->form();
+        $config = ExperimentalFeatures::enabled() ? SecretFields::formValues($this->config ?? [], $form) : $this->config;
         $result = [];
         foreach ($form as $key => $field) {
-            $value = $this->config[$key] ?? $field['default'] ?? '';
+            $value = $config[$key] ?? $field['default'] ?? '';
             $hidden = ($field['sensitive'] ?? false) && $value !== '';
             $result[$key] = [
                 'type' => $field['type'],

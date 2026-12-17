@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
+use App\Support\ExperimentalFeatures;
+use App\Support\SecretFields;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ConfigSave;
 use App\Services\SubscriptionUserAgents;
@@ -54,14 +56,18 @@ class ConfigController extends Controller
     }
     public function setTelegramWebhook(Request $request)
     {
+        $token = $request->input('telegram_bot_token');
+        if ($token === SecretFields::MASK || blank($token)) {
+            $token = admin_setting('telegram_bot_token');
+        }
         $hookUrl = $this->resolveTelegramWebhookUrl();
         if (blank($hookUrl)) {
             return $this->fail([422, 'Telegram Webhook地址未配置']);
         }
         $hookUrl .= '?' . http_build_query([
-            'access_token' => md5(admin_setting('telegram_bot_token', $request->input('telegram_bot_token')))
+            'access_token' => md5(admin_setting('telegram_bot_token', $token))
         ]);
-        $telegramService = new TelegramService($request->input('telegram_bot_token'));
+        $telegramService = new TelegramService($token);
         $telegramService->getMe();
         $telegramService->setWebhook(url: $hookUrl);
         $telegramService->registerBotCommands();
@@ -76,6 +82,15 @@ class ConfigController extends Controller
     {
         $key = $request->input('key');
         $configMappings = $this->getConfigMappings();
+        if ($configMappings['site']['experimental_features']) {
+            foreach ($configMappings as $section => $values) {
+                foreach (SecretFields::SETTINGS as $field) {
+                    if (filled($values[$field] ?? null)) {
+                        $configMappings[$section][$field] = SecretFields::MASK;
+                    }
+                }
+            }
+        }
         if ($key && isset($configMappings[$key])) {
             return $this->success([$key => $configMappings[$key]]);
         }
@@ -107,6 +122,7 @@ class ConfigController extends Controller
                 'commission_distribution_l3' => admin_setting('commission_distribution_l3')
             ],
             'site' => [
+                'experimental_features' => ExperimentalFeatures::enabled(),
                 'logo' => admin_setting('logo'),
                 'force_https' => (int) admin_setting('force_https', 0),
                 'stop_register' => (int) admin_setting('stop_register', 0),
@@ -234,7 +250,14 @@ class ConfigController extends Controller
             'subscribe_template_loon' => 'loon',
         ];
 
+        $experimental = ExperimentalFeatures::enabled();
         foreach ($data as $k => $v) {
+            if (in_array($k, SecretFields::SETTINGS, true) && ($v === SecretFields::MASK || ($experimental && blank($v)))) {
+                continue;
+            }
+            if ($k === 'experimental_features') {
+                $v = (int) $v;
+            }
             if (isset($templateKeys[$k])) {
                 SubscribeTemplate::setContent($templateKeys[$k], $v);
                 continue;

@@ -20,6 +20,8 @@ jobs:
         run: docker build -f .docker/test/Dockerfile -t xboard-tests .
       - name: Check EPay settlement and order processing
         run: docker run --rm --network none xboard-tests --filter 'EpayV1Test|EpayV2Test|OrderServiceConcurrencyTest'
+      - name: Check experimental admin controls and VPS assets
+        run: docker run --rm --network none xboard-tests --filter 'ExperimentalOperationsTest|VpsAssetTest'
       - name: Check subscription compatibility
         run: docker run --rm --network none xboard-tests --filter 'RealityX25519Mlkem768Test|CertificatePinTest|AnyTlsFingerprintTest|PinnedSubscriptionTest|SubscriptionConfigHookTest'
 

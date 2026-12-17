@@ -1,6 +1,10 @@
 <?php
 namespace App\Http\Routes\V2;
 
+use App\Http\Controllers\V2\Admin\AlertController;
+use App\Http\Controllers\V2\Admin\ServerTrendController;
+use App\Http\Controllers\V2\Admin\VpsAssetController;
+use App\Http\Middleware\RequireExperimentalFeatures;
 use App\Http\Controllers\V2\Admin\AdminThemeController;
 use App\Http\Controllers\V2\Admin\ConfigController;
 use App\Http\Controllers\V2\Admin\MailTemplateController;
@@ -34,6 +38,16 @@ class AdminRoute
             $router->get('/admin-theme', [AdminThemeController::class, 'index'])->name('admin-theme.index');
             $router->post('/admin-theme/select', [AdminThemeController::class, 'select']);
             $router->post('/admin-theme/upload', [AdminThemeController::class, 'upload']);
+
+            // Keep route caching independent of the current site setting.
+            $router->group(['middleware' => [RequireExperimentalFeatures::class]], function ($router) {
+                $router->get('/server/trend/overview', [ServerTrendController::class, 'overview']);
+                $router->get('/alert/fetch', [AlertController::class, 'fetch']);
+                $router->get('/vps/fetch', [VpsAssetController::class, 'fetch']);
+                $router->post('/vps/save', [VpsAssetController::class, 'save']);
+                $router->post('/vps/drop', [VpsAssetController::class, 'drop']);
+                $router->post('/vps/rates', [VpsAssetController::class, 'rates']);
+            });
 
             // Config
             $router->group([

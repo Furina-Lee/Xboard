@@ -13,6 +13,8 @@ use Illuminate\Queue\SerializesModels;
 class OrderHandleJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    public const PENDING_TIMEOUT = 7200;
+
     protected $order;
     protected $tradeNo;
 
@@ -42,7 +44,7 @@ class OrderHandleJob implements ShouldQueue
         switch ($order->status) {
             // cancel
             case Order::STATUS_PENDING:
-                if ($order->created_at <= (time() - 3600 * 2)) {
+                if ($order->created_at <= (time() - self::PENDING_TIMEOUT)) {
                     $orderService->cancel();
                 }
                 break;

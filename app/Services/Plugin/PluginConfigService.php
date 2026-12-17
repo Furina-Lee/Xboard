@@ -3,6 +3,8 @@
 namespace App\Services\Plugin;
 
 use App\Models\Plugin;
+use App\Support\ExperimentalFeatures;
+use App\Support\SecretFields;
 use Illuminate\Support\Facades\File;
 
 class PluginConfigService
@@ -28,6 +30,9 @@ class PluginConfigService
         }
         $dbConfig = $this->getDbConfig($pluginCode);
 
+        if (ExperimentalFeatures::enabled()) {
+            $dbConfig = SecretFields::formValues($dbConfig, $defaultConfig);
+        }
         $result = [];
         foreach ($defaultConfig as $key => $item) {
             $result[$key] = [
@@ -56,6 +61,7 @@ class PluginConfigService
         if (empty($defaultConfig)) {
             throw new \Exception('插件配置结构不存在');
         }
+        $config = SecretFields::restore($config, $this->getDbConfig($pluginCode), ExperimentalFeatures::enabled(), $defaultConfig);
         $values = [];
         foreach ($config as $key => $value) {
             if (!isset($defaultConfig[$key])) {

@@ -6,7 +6,7 @@ $manifestFile = $root . '/manifest.json';
 $manifest = json_decode(file_get_contents($manifestFile), true, 512, JSON_THROW_ON_ERROR);
 $entry = $manifest['index.html']['file'];
 $source = file_get_contents($root . '/' . $entry);
-if (str_contains($source, 'function withCertificatePinSchemas(')) {
+if (str_contains($source, 'function XboardOperationsPage(')) {
     exit(0);
 }
 if (str_contains($source, 'function xboardGenerateMc1Template(')) {
@@ -126,9 +126,10 @@ $source = replaceOnce($source, '      field("node_installer_version", "XBOARD_NO
 
 require_once __DIR__ . '/patch-admin-certificate-pin.php';
 $source = patchCertificatePinForm($source);
+require_once __DIR__ . '/patch-admin-experimental.php';
+$source = patchExperimentalFeatures($source);
 
 $name = 'assets/index-mc1-' . substr(hash('sha256', $source), 0, 12) . '.js';
 file_put_contents($root . '/' . $name, $source);
 $manifest['index.html']['file'] = $name;
 file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
-
