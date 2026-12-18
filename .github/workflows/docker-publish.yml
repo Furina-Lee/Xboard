@@ -27,6 +27,8 @@ jobs:
           node --check "public/assets/admin/$(node -p "require('./public/assets/admin/manifest.json')['index.html'].file")"
           node --check public/js/admin-experimental.js
           node --input-type=module --check < public/assets/user/xboard/achen-1.4.4/chunks/CheckoutPreview.js
+          node --input-type=module --check < public/assets/user/xboard/achen-1.4.4/chunks/PaymentPage-COspf9U8.js
+          node --test tests/JavaScript/CheckoutAmounts.test.mjs
       - name: Check all tests including EPay, orders, MX, subscriptions and experimental features
         run: docker run --rm --network none xboard-tests
 

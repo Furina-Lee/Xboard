@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V1\User;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Payment;
+use App\Support\ExperimentalFeatures;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
 
@@ -13,6 +14,7 @@ class CommController extends Controller
     public function config()
     {
         $data = [
+            'order_preview_enabled' => ExperimentalFeatures::enabled(),
             'is_telegram' => (int)admin_setting('telegram_bot_enable', 0),
             'telegram_discuss_link' => admin_setting('telegram_discuss_link'),
             'stripe_pk' => admin_setting('stripe_pk_live'),
