@@ -28,6 +28,7 @@ class UserBatchAndRiskTest extends TestCase
 
     public function test_routes_are_admin_only_and_require_the_site_setting(): void
     {
+        admin_setting(['experimental_features' => 0]);
         $base = $this->login();
         foreach (['user/operations','user/timeline','analytics/overview','analytics/monthly','analytics/funnel',
                   'analytics/retention','analytics/churn','risk/shared','risk/traffic','risk/invite','risk/register-ip'] as $path) {
@@ -83,6 +84,7 @@ class UserBatchAndRiskTest extends TestCase
 
     public function test_device_report_keeps_only_peak_counts_and_tolerates_a_failed_cache_write(): void
     {
+        admin_setting(['experimental_features' => 0]);
         $u = $this->user();
         $state = app(DeviceStateService::class);
         $now = time();

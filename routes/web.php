@@ -74,27 +74,31 @@ Route::get('/', function (Request $request) {
 });
 
 $adminPath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
-Route::get('/' . $adminPath, function () use ($adminPath) {
-    return view('admin', [
-        'title' => admin_setting('app_name', 'XBoard'),
-        'theme_sidebar' => admin_setting('frontend_theme_sidebar', 'light'),
-        'theme_header' => admin_setting('frontend_theme_header', 'dark'),
-        'theme_color' => admin_setting('frontend_theme_color', 'default'),
-        'background_url' => admin_setting('frontend_background_url'),
-        'version' => app(UpdateService::class)->getCurrentVersion(),
-        'logo' => admin_setting('logo'),
-        'secure_path' => $adminPath
-    ]);
-});
-
-Route::get('/' . $adminPath . '/next', function () use ($adminPath) {
-    return response()->view('admin-next', [
+$renderAdmin = function (Request $request) use ($adminPath) {
+    // Decide at request time so a cached route table follows the site switch.
+    $next = $request->routeIs('admin.next')
+        || (!$request->boolean('legacy') && \App\Support\ExperimentalFeatures::enabled());
+    $settings = [
         'title' => admin_setting('app_name', 'XBoard'),
         'version' => app(UpdateService::class)->getCurrentVersion(),
         'logo' => admin_setting('logo'),
         'secure_path' => $adminPath,
-    ])->header('Cache-Control', 'private, no-store');
-})->middleware(\App\Http\Middleware\RequireExperimentalFeatures::class)->name('admin.next');
+    ];
+    if (!$next) {
+        $settings += [
+            'theme_sidebar' => admin_setting('frontend_theme_sidebar', 'light'),
+            'theme_header' => admin_setting('frontend_theme_header', 'dark'),
+            'theme_color' => admin_setting('frontend_theme_color', 'default'),
+            'background_url' => admin_setting('frontend_background_url'),
+        ];
+    }
+    return response()->view($next ? 'admin-next' : 'admin', $settings)
+        ->header('Cache-Control', 'private, no-store');
+};
+
+Route::get('/' . $adminPath, $renderAdmin)->name('admin.entry');
+Route::get('/' . $adminPath . '/next', $renderAdmin)
+    ->middleware(\App\Http\Middleware\RequireExperimentalFeatures::class)->name('admin.next');
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')

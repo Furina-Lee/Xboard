@@ -32,6 +32,7 @@ interface Props<T> {
   sort?: SortState | null;
   onSortChange?: (s: SortState | null) => void;
   selectable?: boolean;
+  isRowSelectable?: (row: T) => boolean;
   selected?: Set<string | number>;
   onSelectedChange?: (s: Set<string | number>) => void;
   onRowClick?: (row: T) => void;
@@ -41,9 +42,9 @@ interface Props<T> {
 
 export function DataTable<T>(props: Props<T>) {
   const { columns, rows, rowKey, loading, sort, onSortChange, selectable, selected, onSelectedChange, onRowClick, empty, rowClassName } = props;
-  const keys = rows.map(rowKey);
+  const keys = (props.isRowSelectable ? rows.filter(props.isRowSelectable) : rows).map(rowKey);
   const selectedCount = selected ? keys.filter((k) => selected.has(k)).length : 0;
-  const allChecked = rows.length > 0 && selectedCount === rows.length;
+  const allChecked = keys.length > 0 && selectedCount === keys.length;
 
   const toggleAll = (v: boolean) => {
     if (!selected || !onSelectedChange) return;
@@ -77,7 +78,7 @@ export function DataTable<T>(props: Props<T>) {
         <div className="table-mobile-bar">
           {selectable && onSelectedChange && (
             <label className="table-mobile-check">
-              <Checkbox label="全选本页" checked={allChecked} indeterminate={selectedCount > 0 && !allChecked} onChange={toggleAll} />
+              <Checkbox label="全选本页" disabled={!keys.length} checked={allChecked} indeterminate={selectedCount > 0 && !allChecked} onChange={toggleAll} />
               <span>{selectedCount ? `已选 ${selectedCount} 项` : '全选本页'}</span>
             </label>
           )}
@@ -111,7 +112,7 @@ export function DataTable<T>(props: Props<T>) {
           <tr>
             {selectable && (
               <th className="col-check">
-                <Checkbox label="全选本页" checked={allChecked} indeterminate={selectedCount > 0 && !allChecked} onChange={toggleAll} />
+                <Checkbox label="全选本页" disabled={!keys.length} checked={allChecked} indeterminate={selectedCount > 0 && !allChecked} onChange={toggleAll} />
               </th>
             )}
             {columns.map((c) => {
@@ -152,7 +153,7 @@ export function DataTable<T>(props: Props<T>) {
               >
                 {selectable && (
                   <td className="col-check">
-                    <Checkbox label="选择" checked={!!isSel} onChange={(v) => toggleOne(k, v)} />
+                    <Checkbox label="选择" disabled={props.isRowSelectable && !props.isRowSelectable(row)} checked={!!isSel} onChange={(v) => toggleOne(k, v)} />
                   </td>
                 )}
                 {columns.map((c) => (

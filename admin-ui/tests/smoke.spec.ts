@@ -260,6 +260,13 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         return json({ data: vpsFetch() });
       case '/vps/save':
         return json({ data: { id: body?.id ?? 99 } });
+      case '/user/operations':
+        return json({ data: {
+          items: [users[0], { ...users[1], is_staff: 1 }, { ...users[0], id: 9, email: 'manager@example.com', is_admin: 1 }],
+          total: 3, plans, reminders: { available: true, enabled: false, days: 3 },
+        } });
+      case '/user/reminders':
+        return json({ data: body.preview ? { advance: 4, today: 2 } : true });
       case '/user/timeline':
         return json({ data: timelineMock });
       case '/analytics/monthly':
@@ -1063,7 +1070,7 @@ test('用户批量操作：延长到期、更换套餐的请求格式', async ({
   await page.getByRole('button', { name: '批量操作' }).click();
   await page.getByRole('menuitem', { name: /延长到期：已选 1 个/ }).click();
   await page.getByRole('button', { name: '7 天' }).click();
-  await page.getByRole('button', { name: '执行' }).click();
+  await page.getByRole('button', { name: '预览影响人数' }).click();
   await page.getByRole('button', { name: '确认执行' }).click();
   await expect.poll(() => captured.filter((c) => c.path === '/user/batchUpdate').at(1)?.body.confirmation).toBe('a'.repeat(64));
   await expect.poll(() => captured.find((c) => c.path === '/user/batchUpdate')?.body).toEqual({ scope: 'selected', user_ids: [7], action: 'extend', days: 7, include_expired: false });
@@ -1071,7 +1078,7 @@ test('用户批量操作：延长到期、更换套餐的请求格式', async ({
   await page.getByRole('button', { name: '批量操作' }).click();
   await page.getByRole('menuitem', { name: /更换套餐：全部用户/ }).click();
   await pick(page.getByRole('combobox').last(), '1');
-  await page.getByRole('button', { name: '执行' }).click();
+  await page.getByRole('button', { name: '预览影响人数' }).click();
   await expect(page.getByRole('button', { name: '确认执行' })).toBeDisabled();
   await page.getByRole('textbox').last().fill('全部用户');
   await page.getByRole('button', { name: '确认执行' }).click();
@@ -1337,4 +1344,67 @@ test('易支付 V2 保留多行密钥并排除 V1 密钥', async ({ page }) => {
     api_version: 'v2', pid: '1001', url: 'https://pay.example.com',
     merchant_private_key: 'mock\nmerchant', platform_public_key: 'mock\nplatform',
   });
+});
+
+test('新版时间线、按筛选批量处理和到期提醒 @mobile', async ({ page, isMobile }) => {
+  const errors = collectErrors(page);
+  const captured = await mockApi(page);
+  await login(page);
+  if (isMobile) await page.getByRole('button', { name: '打开菜单' }).click();
+  await page.getByRole('link', { name: '用户时间线与批量管理' }).click();
+  await expect(page).toHaveURL(/#\/user\/operations$/);
+  await expect(page.getByRole('heading', { name: '用户时间线与批量管理' })).toBeVisible();
+  await page.getByRole('button', { name: '时间线', exact: true }).first().click();
+  await expect(page.getByText('续费 · 标准套餐 · 季付')).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
+  await page.locator('.table-mobile-check .pk-box:visible, thead .pk-box:visible').first().click();
+  await page.getByRole('button', { name: '批量管理', exact: true }).click();
+  await expect(page.getByText(/选中的 1 个用户/)).toBeVisible();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByLabel('邮箱或用户 ID').fill('alice');
+  await expect(page.getByRole('button', { name: '批量管理', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  await expect.poll(() => captured.gets.filter((g) => g.path === '/user/operations').at(-1)?.query.q).toBe('alice');
+  await pick(page.getByRole('combobox', { name: '操作范围' }), 'filtered');
+  await page.getByRole('button', { name: '批量管理', exact: true }).click();
+  await pick(page.getByRole('dialog').getByRole('combobox'), 'add_traffic');
+  await page.getByRole('button', { name: '预览影响人数' }).click();
+  await expect(page.getByRole('button', { name: '确认执行' })).toBeVisible();
+  const batch = () => captured.filter(c => c.path === '/user/batchUpdate');
+  expect(batch()).toHaveLength(1);
+  expect(batch()[0].body).toEqual({ scope: 'filtered', q: 'alice', action: 'add_traffic', traffic_gb: 10 });
+  await page.getByRole('button', { name: '确认执行' }).click();
+  await expect.poll(() => batch()[1]?.body.confirmation).toBe('a'.repeat(64));
+  await page.getByRole('button', { name: '到期提醒' }).click();
+  await page.getByRole('button', { name: '预览人数' }).click();
+  await expect(page.getByText(/最后 24 小时 2 人/)).toBeVisible();
+  expect(captured.filter(c => c.path === '/user/reminders').map(c => c.body)).toEqual([{ days: 3, enabled: false, preview: true }]);
+  await page.getByText('启用 Telegram 到期提醒', { exact: true }).click();
+  await expect(page.getByRole('switch', { name: '启用 Telegram 到期提醒' })).toBeChecked();
+  await page.getByRole('button', { name: '保存设置' }).click();
+  await expect.poll(() => captured.filter(c => c.path === '/user/reminders').at(-1)?.body).toEqual({ days: 3, enabled: true, preview: false });
+  expect(errors).toEqual([]);
+});
+
+test('旧用户时间线书签保留 ID 并打开新版抽屉', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/user/operations?id=7');
+  await expect(page.getByRole('dialog').getByText('续费 · 标准套餐 · 季付')).toBeVisible();
+  expect(captured.gets.find(g => g.path === '/user/timeline')?.query.id).toBe('7');
+  await page.getByText('续费 · 标准套餐 · 季付').click();
+  await expect(page).toHaveURL(/#\/orders\?trade_no=/);
+});
+
+test('经营分析到期日历直达新版的到期用户列表', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/analytics');
+  const day = page.locator('a.cal-cell').first();
+  await expect(day).toBeVisible();
+  const date = (await day.getAttribute('href'))?.split('expires=')[1];
+  expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  await day.click();
+  await expect.poll(() => captured.gets.find(g => g.path === '/user/operations')?.query.expires).toBe(date);
+  await expect(page.getByRole('heading', { name: '用户时间线与批量管理' })).toBeVisible();
 });

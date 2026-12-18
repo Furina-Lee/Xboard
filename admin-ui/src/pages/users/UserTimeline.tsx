@@ -88,7 +88,7 @@ export function UserTimeline({ userId }: { userId: number }) {
           </ol>
         </section>
       ))}
-      <p className="tl-note">每类最多显示最近 100 条。按筛选条件或「全部用户」做的批量操作不会出现在这里。</p>
+      <p className="tl-note">每类最多 100 条，合并展示最近 200 条记录。按筛选条件或「全部用户」做的批量操作不会出现在这里。</p>
     </div>
   );
 }

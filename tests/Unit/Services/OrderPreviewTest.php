@@ -106,6 +106,8 @@ class OrderPreviewTest extends TestCase
             'show'=>1,'started_at'=>time()-60,'ended_at'=>time()+86400]);
         $request = ['period'=>'month_price', 'plan_id'=>$plan->id, 'coupon_code'=>'TEST'];
         $url='/api/v1/user/order/';
+        $this->getJson('/api/v1/user/comm/config')->assertOk()->assertJsonPath('data.order_preview_enabled', true);
+        admin_setting(['experimental_features' => 0]);
         $this->getJson('/api/v1/user/comm/config')->assertOk()->assertJsonPath('data.order_preview_enabled', false);
         $this->postJson($url.'preview',$request)->assertNotFound();
         admin_setting(['experimental_features'=>1]);

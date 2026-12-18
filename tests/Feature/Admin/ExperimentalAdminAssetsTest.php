@@ -11,17 +11,25 @@ class ExperimentalAdminAssetsTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_next_admin_is_opt_in_and_switching_does_not_replace_the_legacy_entry(): void
+    public function test_next_admin_is_default_and_legacy_and_disabled_entries_remain_available(): void
     {
         $next = route('admin.next', [], false);
-        $legacy = substr($next, 0, -strlen('/next'));
+        $entry = route('admin.entry', [], false);
+        $legacy = $entry . '?legacy=1';
+        $this->assertSame($entry . '/next', $next);
+        $this->assertTrue(\App\Support\ExperimentalFeatures::enabled());
+        $response = $this->get($entry)->assertOk()->assertViewIs('admin-next')
+            ->assertSee('href="' . $legacy . '#/"', false);
+        $this->get($next)->assertOk()->assertViewIs('admin-next');
+        $this->get($legacy)->assertOk()->assertViewIs('admin')->assertSee('experimental_features: true', false);
+
         admin_setting(['experimental_features' => 0]);
         $this->get($next)->assertNotFound();
-        $this->get($legacy)->assertOk()->assertSee('experimental_features: false', false);
+        $this->get($entry)->assertOk()->assertViewIs('admin')->assertSee('experimental_features: false', false);
+        $this->get($legacy)->assertOk()->assertViewIs('admin');
 
         admin_setting(['experimental_features' => 1]);
-        $this->get($legacy)->assertOk()->assertSee('experimental_features: true', false);
-        $response = $this->get($next)->assertOk()->assertSee('href="' . $legacy . '#/"', false);
+        $this->get($entry)->assertOk()->assertViewIs('admin-next');
         $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
 
         $dir = public_path('assets/admin-next/');

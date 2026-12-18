@@ -35,7 +35,7 @@
   <div id="root">
     <p style="font-family: sans-serif; padding: 24px">
       {{ empty($entry['file']) ? '新版后台资源暂不可用。' : '正在加载新版后台。如果页面长时间没有响应，请刷新或' }}
-      <a href="/{{ $secure_path }}#/">返回旧版后台</a>
+      <a href="/{{ $secure_path }}?legacy=1#/">返回旧版后台</a>
     </p>
   </div>
 </body>

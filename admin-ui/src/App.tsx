@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { createHashRouter, Navigate, Outlet, RouterProvider } from 'react-router-dom';
+import { createHashRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { legacyUrl } from './nav';
 import { AuthProvider, useAuth } from './lib/auth';
 import { ThemeProvider } from './lib/theme';
@@ -13,6 +13,7 @@ const AnalyticsPage = lazy(() => import('./pages/analytics/AnalyticsPage'));
 const RiskPage = lazy(() => import('./pages/users/RiskPage'));
 const ServerTrendPage = lazy(() => import('./pages/servers/ServerTrendPage'));
 const AlertsPage = lazy(() => import('./pages/system/AlertsPage'));
+const UserOperationsPage = lazy(() => import('./pages/users/UserOperationsPage'));
 const UsersPage = lazy(() => import('./pages/users/UsersPage'));
 const OrdersPage = lazy(() => import('./pages/orders/OrdersPage'));
 const PlansPage = lazy(() => import('./pages/plans/PlansPage'));
@@ -49,6 +50,11 @@ function Protected() {
 // 旧版后台的页面地址（书签、旧链接 /{后台路径}#/user/manage 等）跳到新版对应页面
 const LEGACY_PATHS: Record<string, string> = {
   '/user/manage': '/users',
+  '/user/analytics': '/analytics',
+  '/user/risk': '/risk',
+  '/server/trend': '/server-trend',
+  '/server/alerts': '/alerts',
+  '/server/vps': '/vps',
   '/user/ticket': '/tickets',
   '/finance/order': '/orders',
   '/finance/plan': '/plans',
@@ -74,7 +80,16 @@ const LEGACY_PATHS: Record<string, string> = {
   '/config/system/subscribe-template': '/settings/subscribe_template',
 };
 
-// 用哈希路由：Laravel 只需要为 /{secure_path} 一个地址返回页面
+function LegacyRedirect({ to }: { to: string }) {
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
+  if (to === '/users' && params.has('email') && !params.has('q')) {
+    params.set('q', params.get('email') || '');
+    params.delete('email');
+  }
+  return <Navigate to={{ pathname: to, search: params.toString() }} replace />;
+}
+
 const router = createHashRouter([
   {
     element: <Protected />,
@@ -89,6 +104,7 @@ const router = createHashRouter([
       { path: '/', element: <DashboardPage /> },
       { path: '/analytics', element: <AnalyticsPage /> },
       { path: '/users', element: <UsersPage /> },
+      { path: '/user/operations', element: <UserOperationsPage /> },
       { path: '/risk', element: <RiskPage /> },
       { path: '/server-trend', element: <ServerTrendPage /> },
       { path: '/alerts', element: <AlertsPage /> },
@@ -113,7 +129,7 @@ const router = createHashRouter([
       { path: '/mail-templates', element: <MailTemplatesPage /> },
       { path: '/system', element: <SystemPage /> },
       { path: '/sign-in', element: <Navigate to="/" replace /> },
-      ...Object.entries(LEGACY_PATHS).map(([from, to]) => ({ path: from, element: <Navigate to={to} replace /> })),
+      ...Object.entries(LEGACY_PATHS).map(([from, to]) => ({ path: from, element: <LegacyRedirect to={to} /> })),
       { path: '*', element: <Empty title="页面不存在" description="请从左侧菜单进入" /> },
     ],
   },

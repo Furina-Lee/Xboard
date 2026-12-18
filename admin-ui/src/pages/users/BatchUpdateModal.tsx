@@ -14,10 +14,11 @@ const TITLES: Record<BatchAction, string> = {
 };
 
 /** 用户批量修改：范围（已选/筛选结果/全部）由用户列表传入，与发邮件、封禁一致 */
-export function BatchUpdateModal({ action, scopeText, body, plans, onClose, onDone }: {
-  action: BatchAction; scopeText: string; body: Record<string, unknown>; plans: Plan[]; onClose: () => void; onDone: () => void;
+export function BatchUpdateModal({ action: initialAction, scopeText, body, plans, onClose, onDone }: {
+  action?: BatchAction; scopeText: string; body: Record<string, unknown>; plans: Pick<Plan, 'id' | 'name'>[]; onClose: () => void; onDone: () => void;
 }) {
   const fb = useFeedback();
+  const [action, setAction] = useState<BatchAction>(initialAction ?? 'extend');
   const [days, setDays] = useState('3');
   const [includeExpired, setIncludeExpired] = useState(false);
   const [gb, setGb] = useState('10');
@@ -43,7 +44,7 @@ export function BatchUpdateModal({ action, scopeText, body, plans, onClose, onDo
     }
     if (action === 'add_traffic') {
       const n = Number(gb);
-      if (!(n > 0) || n > 100000) return setError('流量需大于 0、不超过 100000 GB');
+      if (!(n >= 0.01 && n <= 100000)) return setError('流量需在 0.01 至 100000 GB 之间');
       payload.traffic_gb = n;
     }
     if (action === 'set_plan') {
@@ -76,15 +77,22 @@ export function BatchUpdateModal({ action, scopeText, body, plans, onClose, onDo
   };
 
   return (
-    <Modal open title={TITLES[action]} subtitle={`范围：${scopeText}`} onClose={onClose} width={480}
+    <Modal open title={initialAction ? TITLES[action] : '批量管理'} subtitle={`${scopeText} · 已排除管理员和员工`} onClose={() => { if (!busy) onClose(); }} width={480}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} onClick={submit}>执行</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+          <Button variant="primary" loading={busy} onClick={submit}>预览影响人数</Button>
         </>
       }
     >
-      <div className="stack" style={{ gap: 14 }}>
+      <fieldset disabled={busy} className="stack" style={{ gap: 14, minWidth: 0, margin: 0, padding: 0, border: 0 }}>
+        {!initialAction && (
+          <Field label="批量操作">
+            <Select aria-label="批量操作" value={action} onChange={(e) => { setAction(e.target.value as BatchAction); setError(''); }}>
+              {Object.entries(TITLES).map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+            </Select>
+          </Field>
+        )}
         {action === 'extend' && (
           <>
             <Field label="延长天数" required hint="常用于节点故障补偿、活动赠送。长期有效（无到期时间）的用户不受影响。">
@@ -99,7 +107,7 @@ export function BatchUpdateModal({ action, scopeText, body, plans, onClose, onDo
         {action === 'add_traffic' && (
           <>
             <Field label="增加流量" required hint="加在当前总流量上，不影响已用流量。">
-              <Input type="number" inputMode="decimal" min={0} value={gb} onChange={(e) => setGb(e.target.value)} suffix="GB" />
+              <Input type="number" inputMode="decimal" min={0.01} step={0.01} value={gb} onChange={(e) => setGb(e.target.value)} suffix="GB" />
             </Field>
             <div className="chips">
               {[10, 50, 100, 500].map((d) => <button key={d} type="button" className="chip-btn" onClick={() => setGb(String(d))}>{d} GB</button>)}
@@ -116,7 +124,7 @@ export function BatchUpdateModal({ action, scopeText, body, plans, onClose, onDo
         )}
         {action === 'unban' && <p className="muted" style={{ margin: 0 }}>只处理范围内已封禁的用户，正常用户不受影响。解封后用户需要重新登录。</p>}
         {error && <div className="form-error" role="alert">{error}</div>}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   Activity, BookOpen, Boxes, CreditCard, FileText, Gift, LayoutDashboard, Megaphone, Network, Palette, Plug, Receipt,
-  Route, Server, Settings, Shield, Tags, Ticket, Users, Waypoints, RotateCcw, ChartColumnBig, ShieldAlert, ChartSpline, BellRing, HardDrive,
+  Route, Server, Settings, Shield, Tags, Ticket, Users, Waypoints, RotateCcw, ChartColumnBig, ShieldAlert, ChartSpline, BellRing, HardDrive, History,
 } from 'lucide-react';
 import { getSettings } from './lib/api';
 
@@ -24,7 +24,7 @@ export interface NavGroup {
 }
 
 export function legacyUrl(hash: string): string {
-  return `/${getSettings().secure_path}#${hash}`;
+  return `/${getSettings().secure_path}?legacy=1#${hash}`;
 }
 
 export function buildNav(): NavGroup[] {
@@ -41,7 +41,7 @@ export function buildNav(): NavGroup[] {
       label: '用户与财务',
       items: [
         { label: '用户管理', icon: <Users size={18} />, to: '/users' },
-        { label: '批量与到期提醒', icon: <BellRing size={18} />, legacy: '/user/operations' },
+        { label: '用户时间线与批量管理', icon: <History size={18} />, to: '/user/operations' },
         { label: '订单管理', icon: <Receipt size={18} />, to: '/orders' },
         { label: '工单管理', icon: <Ticket size={18} />, to: '/tickets' },
         { label: '优惠券', icon: <Tags size={18} />, to: '/coupons' },

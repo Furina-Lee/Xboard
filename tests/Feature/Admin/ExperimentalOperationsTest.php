@@ -54,6 +54,9 @@ class ExperimentalOperationsTest extends TestCase
         $url = $this->adminUrl();
         $this->getJson("$url/vps/fetch")->assertForbidden();
         $this->actingAs($this->admin(), 'sanctum');
+        $this->assertTrue(ExperimentalFeatures::enabled());
+        $this->getJson("$url/config/fetch?key=site")->assertOk()->assertJsonPath('data.site.experimental_features', true);
+        $this->postJson("$url/config/save", ['experimental_features' => 0])->assertOk();
         $this->assertFalse(ExperimentalFeatures::enabled());
         $this->getJson("$url/config/fetch?key=site")->assertOk()->assertJsonPath('data.site.experimental_features', false);
         foreach (['vps/fetch', 'server/trend/overview', 'alert/fetch'] as $path) {
@@ -75,6 +78,7 @@ class ExperimentalOperationsTest extends TestCase
 
     public function test_heartbeat_survives_cache_expiry_and_alerts_only_on_transitions(): void
     {
+        admin_setting(['experimental_features' => 0]);
         Bus::fake();
         $node = $this->node();
         $this->node(['parent_id' => $node->id]);
@@ -114,6 +118,7 @@ class ExperimentalOperationsTest extends TestCase
 
     public function test_only_expired_and_processing_orders_are_queued_when_enabled(): void
     {
+        admin_setting(['experimental_features' => 0]);
         Bus::fake();
         foreach ([['new', Order::STATUS_PENDING, 60], ['due', Order::STATUS_PENDING, 7200],
                   ['processing', Order::STATUS_PROCESSING, 0], ['complete', Order::STATUS_COMPLETED, 9000]] as [$id, $state, $age]) {
@@ -134,6 +139,7 @@ class ExperimentalOperationsTest extends TestCase
 
     public function test_site_and_nested_configuration_masking_does_not_replace_saved_credentials(): void
     {
+        admin_setting(['experimental_features' => 0]);
         $this->actingAs($this->admin(), 'sanctum');
         $url = $this->adminUrl();
         admin_setting(['server_token' => 'test-secret-value-123']);
@@ -154,6 +160,7 @@ class ExperimentalOperationsTest extends TestCase
 
     public function test_history_is_masked_on_read_and_only_rewritten_by_explicit_command(): void
     {
+        admin_setting(['experimental_features' => 0]);
         $admin = $this->admin();
         $this->actingAs($admin, 'sanctum');
         $original = json_encode(['nested' => ['serverUuid' => 'hidden-uuid', 'apiKey' => 'hidden-key', 'limit' => 42]]);

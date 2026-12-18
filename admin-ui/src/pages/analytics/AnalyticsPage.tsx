@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { BarChart3, CalendarClock, Download, FileSpreadsheet, Filter, Gift as GiftIcon, CircleDollarSign, Coins, Mail, Percent, Repeat, RefreshCw, UserCheck, UserMinus, Users } from 'lucide-react';
 import { api, downloadBlob } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
@@ -129,10 +129,11 @@ function ExpiryCalendar({ data }: { data: Retention['calendar'] }) {
           const level = d.count === 0 ? 0 : Math.min(4, Math.ceil((d.count / max) * 4));
           const day = Number(d.date.slice(8));
           return (
-            <span key={d.date} className={`cal-cell lv-${level}`} title={`${d.date}：${d.count} 人到期`}>
+            <Link key={d.date} className={`cal-cell lv-${level}`} to={`/user/operations?expires=${d.date}`}
+              aria-label={`查看 ${d.date} 到期的用户，共 ${d.count} 人`} title={`${d.date} 到期的用户 · ${d.count} 人`}>
               <span className="cal-day">{day === 1 ? `${Number(d.date.slice(5, 7))}月` : day}</span>
               <b>{d.count || ''}</b>
-            </span>
+            </Link>
           );
         })}
       </div>

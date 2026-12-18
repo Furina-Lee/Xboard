@@ -64,7 +64,7 @@ export const SECTIONS: SectionDef[] = [
       {
         title: '注册与工单',
         fields: [
-          { key: 'experimental_features', label: '实验性功能', type: 'switch', hint: '关闭后将返回旧版后台，同时停用节点趋势、VPS 资产、用户运营和下单预览等实验功能。换购折抵独立生效。', full: true },
+          { key: 'experimental_features', label: '实验性功能', type: 'switch', hint: '默认开启，后台默认使用新版。关闭后将返回旧版后台，同时停用节点趋势、VPS 资产、用户运营和下单预览等实验功能。换购折抵独立生效。', full: true },
           { key: 'stop_register', label: '停止新用户注册', type: 'switch', hint: '开启后任何人都将无法注册。' },
           { key: 'ticket_must_wait_reply', label: '工单等待回复限制', type: 'switch', hint: '开启后，用户在管理员回复前无法在同一工单内连续发送消息。' },
           { key: 'try_out_plan_id', label: '注册试用', type: 'plan', hint: '选择注册后赠送试用的套餐，没有选项请先到套餐管理添加。' },
