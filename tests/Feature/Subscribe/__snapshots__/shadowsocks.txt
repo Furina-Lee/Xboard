@@ -1,0 +1,1 @@
+{"servers":[{"id":3,"remarks":"shadowsocks-node","server":"shadowsocks.example.com","server_port":8388,"password":"11111111-2222-3333-4444-555555555555","method":"aes-128-gcm"}],"bytes_used":3221225472,"bytes_remaining":104152956928,"version":1}

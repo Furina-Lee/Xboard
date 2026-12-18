@@ -590,6 +590,19 @@ class Server extends Model
         );
     }
 
+    // Legacy panels have stored group IDs in JSON as both numbers and strings.
+    // Keep both predicates together so show/traffic restrictions always apply.
+    public function scopeForGroup(\Illuminate\Database\Eloquent\Builder $query, ?int $groupId): void
+    {
+        if (!$groupId || $groupId < 1) {
+            $query->whereRaw('1 = 0');
+            return;
+        }
+
+        $query->where(fn ($q) => $q->whereJsonContains('group_ids', (string) $groupId)
+            ->orWhereJsonContains('group_ids', $groupId));
+    }
+
     public function getCurrentRate(): float
     {
         if (!$this->rate_time_enable) {

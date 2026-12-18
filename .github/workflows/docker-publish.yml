@@ -22,6 +22,8 @@ jobs:
         run: docker run --rm --network none xboard-tests --filter 'EpayV1Test|EpayV2Test|OrderServiceConcurrencyTest'
       - name: Check experimental admin controls and VPS assets
         run: docker run --rm --network none xboard-tests --filter 'ExperimentalOperationsTest|VpsAssetTest'
+      - name: Check MX machine, traffic receipts and subscription snapshots
+        run: docker run --rm --network none xboard-tests --filter 'MxMachineTest|HelperMxProtocolTest|SubscribeOutputSnapshotTest|ServerHandshakeTest'
       - name: Check subscription compatibility
         run: docker run --rm --network none xboard-tests --filter 'RealityX25519Mlkem768Test|CertificatePinTest|AnyTlsFingerprintTest|PinnedSubscriptionTest|SubscriptionConfigHookTest'
 

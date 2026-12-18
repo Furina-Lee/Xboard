@@ -1,0 +1,2 @@
+mx://11111111-2222-3333-4444-555555555555@mx.example.com:21411?mode=auto&security=tls&type=mc1&fp=chrome&sni=edge.example.com&path=%2Ftest-mc1&host=cdn.example.com#mx-node
+mx://11111111-2222-3333-4444-555555555555@mx.example.com:21412?mode=multi&security=tls&type=mundordp&fp=chrome&sni=rdp.example.com&username=demo-user#mx-node
