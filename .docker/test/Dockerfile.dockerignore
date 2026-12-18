@@ -12,6 +12,8 @@
 !public/
 !resources/
 !routes/
+!scripts/
+scripts/*.sh
 !tests/
 !theme/
 

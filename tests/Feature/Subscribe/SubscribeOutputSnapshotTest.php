@@ -160,7 +160,9 @@ class SubscribeOutputSnapshotTest extends TestCase
         foreach ($servers as $i => [$type, $port, $settings]) {
             // 固定 TLS 指纹，否则会随机挑选，快照不稳定
             $settings['utls'] = ['enabled' => true, 'fingerprint' => 'chrome'];
-            Server::create([
+            // Shadowsocks exports this ID. InnoDB's AUTO_INCREMENT keeps advancing across test rollbacks.
+            Server::forceCreate([
+                'id' => $i + 1,
                 'name' => "{$type}-node",
                 'type' => $type,
                 'host' => "{$type}.example.com",
