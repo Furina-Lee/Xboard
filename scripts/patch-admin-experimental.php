@@ -4,13 +4,23 @@
 // control and hash routes inside its router, with the pages in source files.
 function patchExperimentalFeatures(string $source): string
 {
+    $source = replaceOnce($source, 'function sht(){', <<<'JS'
+function sht(){
+  return Q.jsxs(Q.Fragment,{children:[
+    window.settings?.experimental_features === true && Q.jsx("a",{
+      className:"text-sm font-medium text-primary whitespace-nowrap",href:"/"+window.settings.secure_path+"/next#/",children:"新版后台"
+    }),Q.jsx(XboardLegacyProfile,{})
+  ]});
+}
+function XboardLegacyProfile(){
+JS);
     $source = replaceOnce($source, 'const lZt=py({logo:', 'const lZt=py({experimental_features:dy().optional(),logo:');
     $source = replaceOnce($source, 'Q.jsx($y,{control:o.control,name:"stop_register",', <<<'JS'
 Q.jsxs("div",{className:"flex items-center justify-between gap-4",children:[
   Q.jsxs("div",{className:"space-y-0.5",children:[
     Q.jsx("label",{htmlFor:"xboard-experimental",className:"text-base font-medium",children:"实验性功能"}),
     Q.jsx("p",{className:"text-sm text-muted-foreground",id:"xboard-experimental-hint",
-      children:"开启节点监控、VPS 资产、用户时间线、批量管理、经营分析、异常使用分析、到期提醒设置、下单预览与优惠券推荐，并优化订单队列和敏感配置显示。换购折抵规则独立生效。保存后自动刷新。"})
+      children:"开启新版后台、节点监控、VPS 资产、用户时间线、批量管理、经营分析、异常使用分析、到期提醒设置、下单预览与优惠券推荐，并优化订单队列和敏感配置显示。换购折抵规则独立生效。保存后自动刷新。"})
   ]}),
   Q.jsx(oZt,{id:"xboard-experimental","aria-describedby":"xboard-experimental-hint",
     checked:Boolean(o.watch("experimental_features")),disabled:!r?.data?.site||t,

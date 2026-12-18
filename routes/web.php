@@ -73,8 +73,8 @@ Route::get('/', function (Request $request) {
     }
 });
 
-//TODO:: 兼容
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))), function () {
+$adminPath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
+Route::get('/' . $adminPath, function () use ($adminPath) {
     return view('admin', [
         'title' => admin_setting('app_name', 'XBoard'),
         'theme_sidebar' => admin_setting('frontend_theme_sidebar', 'light'),
@@ -83,9 +83,18 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
         'background_url' => admin_setting('frontend_background_url'),
         'version' => app(UpdateService::class)->getCurrentVersion(),
         'logo' => admin_setting('logo'),
-        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
+        'secure_path' => $adminPath
     ]);
 });
+
+Route::get('/' . $adminPath . '/next', function () use ($adminPath) {
+    return response()->view('admin-next', [
+        'title' => admin_setting('app_name', 'XBoard'),
+        'version' => app(UpdateService::class)->getCurrentVersion(),
+        'logo' => admin_setting('logo'),
+        'secure_path' => $adminPath,
+    ])->header('Cache-Control', 'private, no-store');
+})->middleware(\App\Http\Middleware\RequireExperimentalFeatures::class)->name('admin.next');
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')

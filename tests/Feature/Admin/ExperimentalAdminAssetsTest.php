@@ -11,6 +11,39 @@ class ExperimentalAdminAssetsTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_next_admin_is_opt_in_and_switching_does_not_replace_the_legacy_entry(): void
+    {
+        $next = route('admin.next', [], false);
+        $legacy = substr($next, 0, -strlen('/next'));
+        admin_setting(['experimental_features' => 0]);
+        $this->get($next)->assertNotFound();
+        $this->get($legacy)->assertOk()->assertSee('experimental_features: false', false);
+
+        admin_setting(['experimental_features' => 1]);
+        $this->get($legacy)->assertOk()->assertSee('experimental_features: true', false);
+        $response = $this->get($next)->assertOk()->assertSee('href="' . $legacy . '#/"', false);
+        $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+
+        $dir = public_path('assets/admin-next/');
+        $this->assertFileDoesNotExist($dir . 'index.html');
+        $manifest = json_decode(File::get($dir . 'manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        $main = $manifest['src/main.tsx'];
+        $response->assertSee('/assets/admin-next/' . $main['file'], false)
+            ->assertSee('/assets/admin-next/' . $main['css'][0], false);
+        foreach ($manifest as $chunk) {
+            foreach ([$chunk['file'], ...($chunk['css'] ?? [])] as $asset) {
+                $this->assertFileExists($dir . $asset);
+            }
+            foreach (['imports', 'dynamicImports'] as $field) {
+                foreach ($chunk[$field] ?? [] as $target) {
+                    $this->assertArrayHasKey($target, $manifest);
+                }
+            }
+        }
+        admin_setting(['experimental_features' => 0]);
+        $this->get($next)->assertNotFound();
+    }
+
     public function test_pages_and_navigation_ship_in_the_same_versioned_admin_assets(): void
     {
         $original = public_path();
@@ -39,6 +72,7 @@ class ExperimentalAdminAssetsTest extends TestCase
             $this->assertSame('assets/index-mc1-' . substr(hash('sha256', $bundle), 0, 12) . '.js', $entry['file']);
             $this->assertSame('assets/index-mc1-' . substr(hash('sha256', $style), 0, 12) . '.css', $entry['css'][0]);
             $this->assertStringContainsString(File::get(public_path('js/admin-experimental.js')), $bundle);
+            $this->assertStringContainsString('window.settings.secure_path+"/next#/"', $bundle);
             $this->assertSame(1, substr_count($bundle, "customElements.define('xboard-operations'"));
             $this->assertStringContainsString(File::get(public_path('css/admin-experimental.css')), $style);
             foreach (['server/trend', 'server/vps', 'server/alerts', 'user/operations', 'user/analytics', 'user/risk'] as $page) {
