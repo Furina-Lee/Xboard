@@ -72,7 +72,12 @@ function XboardOperationsPage({path}) {
     Q.jsxs(tot,{className:"flex items-center justify-between",children:[
       Q.jsx(Eut,{}),Q.jsxs("div",{className:"flex items-center space-x-4",children:[Q.jsx(Lut,{}),Q.jsx(sht,{})]})
     ]}),
-    Q.jsx(not,{children:Q.jsx("xboard-operations",{page:path},path)})
+    Q.jsx(not,{children:window.customElements?.get("xboard-operations")
+      ? Q.jsx("xboard-operations",{page:path},path)
+      : Q.jsxs("div",{role:"alert",className:"space-y-4",children:[
+          Q.jsx("p",{children:"功能页面加载失败，请刷新后台。若仍无法加载，请检查浏览器兼容性和后台静态资源版本。"}),
+          Q.jsx(Lf,{type:"button",onClick:()=>window.location.reload(),children:"刷新后台"})
+        ]})})
   ]});
 }
 function XboardAdminThemes(){

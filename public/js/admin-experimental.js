@@ -1,7 +1,7 @@
 // Legacy admin operations. All API content is inserted as text or validated attributes.
 (() => {
   'use strict';
-  if (!window.settings?.experimental_features || customElements.get('xboard-operations')) return;
+  if (window.settings?.experimental_features !== true || !window.customElements || customElements.get('xboard-operations')) return;
 
   function el(tag, css, ...children) {
     const node = document.createElement(tag);
@@ -171,6 +171,7 @@
       this.page = this.getAttribute('page');
       if (!paths[this.page]) return;
       this.life = new AbortController();
+      this.busy = false;
       this.filter = {};
       const args = new URLSearchParams(location.hash.split('?')[1] || '');
       if (this.page === 'operations') {
@@ -197,22 +198,40 @@
       if (!session?.value || (session.expire && session.expire < Date.now())) throw Error('请重新登录后台');
       const headers = {Accept: 'application/json', Authorization: session.value};
       if (body) headers['Content-Type'] = 'application/json';
-      const res = await fetch('/api/v2/' + window.settings.secure_path + path, {
-        signal: this.life.signal, method: body ? 'POST' : 'GET', headers,
-        cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
-      });
-      if (res.status === 404) throw Error('实验性功能未开启，请在系统配置 → 站点设置中开启后刷新页面。');
-      const payload = await res.json();
-      if (!res.ok || payload.status === 'fail') {
-        throw Error(Object.values(payload.errors || {}).flat()[0] || payload.message || '操作失败');
+      const lifetime = this.life.signal;
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      lifetime.addEventListener('abort', stop, {once: true});
+      // Time out reads only. A write might still be processing on the server.
+      const timer = body ? null : setTimeout(stop, 30000);
+      try {
+        const res = await fetch('/api/v2/' + window.settings.secure_path + path, {
+          signal: controller.signal, method: body ? 'POST' : 'GET', headers,
+          cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
+        });
+        if (res.status === 401 || res.status === 403) throw Error('请重新登录后台并确认管理员权限。');
+        if (res.status === 404) throw Error('找不到功能接口，请确认实验性功能已开启，并检查后台和接口是否为同一版本。');
+        const payload = await res.json().catch(() => null);
+        if (!payload) throw Error('接口未返回有效数据（HTTP ' + res.status + '），请检查反向代理和服务状态。');
+        if (!res.ok || payload.status === 'fail') {
+          throw Error(Object.values(payload.errors || {}).flat()[0] || payload.message || '操作失败（HTTP ' + res.status + '）');
+        }
+        return payload.data;
+      } catch (err) {
+        if (!body && !lifetime.aborted && controller.signal.aborted) throw Error('读取超时，请稍后重试。');
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        lifetime.removeEventListener('abort', stop);
       }
-      return payload.data;
     }
     async load(silent = false) {
       if (this.busy) return;
       this.busy = true;
+      const lifetime = this.life;
       const banner = this.page === 'banner';
-      if (!silent && !banner) this.replaceChildren(hint('正在读取…'));
+      const title = () => el('h1', 'xo-title', sections[this.page]);
+      if (!silent && !banner) this.replaceChildren(title(), hint('正在读取…'));
       try {
         let path = paths[this.page];
         if (this.page === 'operations') path += query(this.filter);
@@ -223,7 +242,7 @@
           path = '/analytics/'+this.tab+query(options[this.tab]);
         }
         const data = await this.request(path);
-        if (!this.isConnected) return;
+        if (!this.isConnected || lifetime !== this.life) return;
         if (banner) {
           this.hidden = !data.length;
           this.replaceChildren(...(data.length ? [div('xo-banner', tag(data.length + ' 项提醒', data[0].level),
@@ -231,12 +250,12 @@
           return;
         }
         const action = button('刷新', () => this.load());
-        const head = row(el('h1', 'xo-title', sections[this.page]), div('xo-actions', action));
+        const head = row(title(), div('xo-actions', action));
         this.replaceChildren(head);
         if (this.message) this.notice(this.message);
         this[this.page](data, head.lastChild);
       } catch (err) {
-        if (err.name !== 'AbortError') {
+        if (this.isConnected && lifetime === this.life && err.name !== 'AbortError') {
           if (banner) this.hidden = true;
           else {
             const actions = row(hint(err.message), button('重试', () => this.load()));
@@ -247,10 +266,11 @@
                 this.load();
               }));
             }
-            this.replaceChildren(actions);
+            actions.setAttribute('role', 'alert');
+            this.replaceChildren(title(), actions);
           }
         }
-      } finally {this.busy = false;}
+      } finally {if (lifetime === this.life) this.busy = false;}
     }
 
     alerts(alerts) {

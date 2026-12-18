@@ -6,10 +6,9 @@ $manifestFile = $root . '/manifest.json';
 $manifest = json_decode(file_get_contents($manifestFile), true, 512, JSON_THROW_ON_ERROR);
 $entry = $manifest['index.html']['file'];
 $source = file_get_contents($root . '/' . $entry);
-if (str_contains($source, 'function XboardOperationsPage(') && str_contains($source, 'id:"user-operations"')) {
-    exit(0);
-}
-if (str_contains($source, 'function xboardGenerateMc1Template(')) {
+// A previous release may already have patched the manifest. Always rebuild from
+// the pinned inputs so a change to a page or stylesheet gets a new asset URL.
+if (str_starts_with($entry, 'assets/index-mc1-') || str_contains($source, 'function xboardGenerateMc1Template(')) {
     $source = file_get_contents($root . '/assets/index-023810aa2cb7.js');
 }
 
@@ -129,7 +128,36 @@ $source = patchCertificatePinForm($source);
 require_once __DIR__ . '/patch-admin-experimental.php';
 $source = patchExperimentalFeatures($source);
 
+// Ship the custom element and its scoped CSS with the same two assets as
+// the legacy shell. A proxy or separate asset host cannot drop just the pages.
+function adminAsset(string $file): string
+{
+    $content = file_get_contents($file);
+    if ($content === false || trim($content) === '') {
+        throw new RuntimeException("Missing admin asset: {$file}");
+    }
+    return $content;
+}
+
+function writeAdminAsset(string $file, string $content): void
+{
+    if (file_put_contents($file, $content) !== strlen($content)) {
+        throw new RuntimeException("Cannot write admin asset: {$file}");
+    }
+}
+
+$public = dirname(__DIR__) . '/public';
+$operations = adminAsset($public . '/js/admin-experimental.js');
+$source = "try {\n" . $operations . "\n} catch (error) { console.error('Xboard admin operations', error); }\n" . $source;
+$baseCss = $manifest['index.html']['css'][0] ?? '';
+if (str_starts_with($baseCss, 'assets/index-mc1-')) {
+    $baseCss = 'assets/index-DiYa-_z_.css';
+}
+$css = adminAsset($root . '/' . $baseCss) . "\n" . adminAsset($public . '/css/admin-experimental.css');
 $name = 'assets/index-mc1-' . substr(hash('sha256', $source), 0, 12) . '.js';
-file_put_contents($root . '/' . $name, $source);
+$style = 'assets/index-mc1-' . substr(hash('sha256', $css), 0, 12) . '.css';
+writeAdminAsset($root . '/' . $name, $source);
+writeAdminAsset($root . '/' . $style, $css);
 $manifest['index.html']['file'] = $name;
-file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
+$manifest['index.html']['css'][0] = $style;
+writeAdminAsset($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n");
