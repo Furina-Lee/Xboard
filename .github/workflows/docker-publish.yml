@@ -16,16 +16,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
       - name: Build isolated PHPUnit environment
         run: docker build -f .docker/test/Dockerfile -t xboard-tests .
-      - name: Check EPay settlement and order processing
-        run: docker run --rm --network none xboard-tests --filter 'EpayV1Test|EpayV2Test|OrderServiceConcurrencyTest'
-      - name: Check experimental admin controls and VPS assets
-        run: docker run --rm --network none xboard-tests --filter 'ExperimentalOperationsTest|VpsAssetTest'
-      - name: Check MX machine, traffic receipts and subscription snapshots
-        run: docker run --rm --network none xboard-tests --filter 'MxMachineTest|HelperMxProtocolTest|SubscribeOutputSnapshotTest|ServerHandshakeTest'
-      - name: Check subscription compatibility
-        run: docker run --rm --network none xboard-tests --filter 'RealityX25519Mlkem768Test|CertificatePinTest|AnyTlsFingerprintTest|PinnedSubscriptionTest|SubscriptionConfigHookTest'
+      - name: Check legacy admin and checkout assets
+        run: |
+          docker run --rm --network none --entrypoint php -v "$PWD/public/assets/admin:/app/public/assets/admin" xboard-tests scripts/patch-admin-mc1.php
+          node --check "public/assets/admin/$(node -p "require('./public/assets/admin/manifest.json')['index.html'].file")"
+          node --check public/js/admin-experimental.js
+          node --input-type=module --check < public/assets/user/xboard/achen-1.4.4/chunks/CheckoutPreview.js
+      - name: Check all tests including EPay, orders, MX, subscriptions and experimental features
+        run: docker run --rm --network none xboard-tests
 
   publish:
     needs: subscription-tests

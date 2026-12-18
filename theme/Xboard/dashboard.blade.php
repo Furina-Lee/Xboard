@@ -19,6 +19,7 @@
 <script>
   window.routerBase = "/";
   window.settings = {
+    experimental_features: @json(\App\Support\ExperimentalFeatures::enabled()),
     title: @json($title ?? ''),
     description: @json($description ?? ''),
     assets_path: @json($assetPath),
@@ -36,7 +37,7 @@
   };
 </script>
 <div id="app"></div>
-<script type="module" src="{{ $assetPath }}/app.js"></script>
+<script type="module" src="{{ $assetPath }}/app.js?v={{ $version }}"></script>
 {!! $theme_config['custom_html'] ?? '' !!}
 </body>
 </html>

@@ -14,7 +14,9 @@ class OrderSave extends FormRequest
     public function rules()
     {
         return [
-            'plan_id' => 'required',
+            'plan_id' => 'required|integer',
+            'coupon_code' => 'nullable|string|max:255',
+            'expected_amount' => 'nullable|integer|min:0',
             'period' => 'required|in:month_price,quarter_price,half_year_price,year_price,two_year_price,three_year_price,onetime_price,reset_price'
         ];
     }

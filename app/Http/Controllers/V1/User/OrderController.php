@@ -58,6 +58,25 @@ class OrderController extends Controller
         return $this->success(OrderResource::make($order));
     }
 
+    public function preview(Request $request)
+    {
+        $request->validate([
+            'plan_id' => 'required|integer|exists:App\Models\Plan,id',
+            'period' => 'required|string|max:32',
+            'coupon_code' => 'nullable|string|max:255',
+        ]);
+
+        $user = User::findOrFail($request->user()->id);
+        $plan = Plan::findOrFail($request->input('plan_id'));
+
+        return $this->success(OrderService::preview(
+            $user,
+            $plan,
+            $request->input('period'),
+            $request->input('coupon_code')
+        ));
+    }
+
     public function save(OrderSave $request)
     {
         $request->validate([
@@ -81,7 +100,8 @@ class OrderController extends Controller
             $user,
             $plan,
             $request->input('period'),
-            $request->input('coupon_code')
+            $request->input('coupon_code'),
+            $request->filled('expected_amount') ? $request->integer('expected_amount') : null
         );
 
         return $this->success($order->trade_no);

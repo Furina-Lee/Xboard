@@ -168,6 +168,10 @@ class RegisterService
             'invite_user_id' => $inviteUserId,
         ]);
 
+        if (\App\Support\ExperimentalFeatures::enabled() && filter_var($request->ip(), FILTER_VALIDATE_IP)) {
+            $user->register_ip = $request->ip();
+        }
+
         // The unique index is the final guard against concurrent registrations.
         try {
             if (!$user->save()) {

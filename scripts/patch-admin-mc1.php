@@ -6,7 +6,7 @@ $manifestFile = $root . '/manifest.json';
 $manifest = json_decode(file_get_contents($manifestFile), true, 512, JSON_THROW_ON_ERROR);
 $entry = $manifest['index.html']['file'];
 $source = file_get_contents($root . '/' . $entry);
-if (str_contains($source, 'function XboardOperationsPage(')) {
+if (str_contains($source, 'function XboardOperationsPage(') && str_contains($source, 'id:"user-operations"')) {
     exit(0);
 }
 if (str_contains($source, 'function xboardGenerateMc1Template(')) {

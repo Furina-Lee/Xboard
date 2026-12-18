@@ -42,6 +42,9 @@ class Kernel extends ConsoleKernel
                 ->when(fn () => ExperimentalFeatures::enabled());
         }
 
+        $schedule->command('telegram:remind-expire')->hourly()->onOneServer()->withoutOverlapping(60)
+            ->when(fn () => ExperimentalFeatures::enabled() && (int) admin_setting('experimental_remind_enable', 0));
+
         // reset
         $schedule->call(fn () => DB::table('node_traffic_reports')
             ->where('received_at', '<', time() - 7 * 86400)->delete())

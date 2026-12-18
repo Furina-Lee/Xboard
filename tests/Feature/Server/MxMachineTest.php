@@ -26,6 +26,35 @@ final class MxMachineTest extends TestCase
         ];
     }
 
+    public function test_plan_move_removes_the_old_group_and_adds_the_new_group_after_commit(): void
+    {
+        $user = User::create([
+            'email'=>'move@example.com', 'password'=>'test', 'uuid'=>'move-mx', 'token'=>str_repeat('e', 32),
+            'group_id'=>1, 'plan_id'=>1, 'transfer_enable'=>1000, 'expired_at'=>time()+3600, 'banned'=>0, 'u'=>0, 'd'=>0,
+        ]);
+        $events = [];
+        foreach ([1, '2'] as $group) {
+            $node = Server::create([
+                'type'=>Server::TYPE_MX, 'name'=>'group-'.$group, 'host'=>'edge.example.com', 'port'=>443,
+                'server_port'=>21411+$group, 'group_ids'=>[$group], 'rate'=>1, 'enabled'=>true, 'show'=>true,
+            ]);
+            \Illuminate\Support\Facades\Cache::put("node_ws_alive:{$node->id}", true, 60);
+            $events[] = [$node->id, $group === 1 ? 'remove' : 'add', $user->id];
+        }
+        $sent = [];
+        \Illuminate\Support\Facades\Redis::shouldReceive('publish')->twice()
+            ->andReturnUsing(function ($channel, $payload) use (&$sent) {
+                $event = json_decode($payload, true);
+                $sent[] = [$event['node_id'], $event['data']['action'], $event['data']['users'][0]['id']];
+                return 1;
+            });
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user, &$sent) {
+            $user->update(['group_id'=>2, 'plan_id'=>2]);
+            $this->assertSame([], $sent);
+        });
+        $this->assertSame($events, $sent);
+    }
+
     #[DataProvider('cases')]
     public function test_machine_config_user_sync_and_traffic_receipt(string $network, array $settings, int $enabled): void
     {

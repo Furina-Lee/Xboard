@@ -191,17 +191,53 @@ class DeviceStateService
      */
     public function notifyUpdate(int $userId): void
     {
-        $dbThrottleKey = "device:db_throttle:{$userId}";
+        $ips = $this->getUsersDevices([$userId])[$userId] ?? [];
+        $count = count($ips);
+        User::query()->whereKey($userId)->update([
+            'online_count' => $count,
+            'last_online_at' => now(),
+        ]);
+        if ($count < 2) {
+            return;
+        }
+        try {
+            if (!\App\Support\ExperimentalFeatures::enabled()) {
+                return;
+            }
+            // Only the number of distinct networks is needed, never their addresses.
+            $data = json_encode([
+                'n' => $count, 'at' => time(),
+                'subnets' => count(array_unique(array_map([RiskService::class, 'subnet'], $ips))),
+            ], JSON_THROW_ON_ERROR);
+            Redis::eval(<<<'LUA'
+local old = redis.call('HGET', KEYS[1], ARGV[1])
+if not old or tonumber(cjson.decode(old).n) < tonumber(ARGV[2]) then
+    redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+    redis.call('EXPIRE', KEYS[1], 691200)
+end
+return 1
+LUA, 1, self::PEAK_PREFIX . date('Y-m-d'), (string) $userId, $count, $data);
+        } catch (\Throwable) {
+            // Optional peak history must never interrupt a node report.
+        }
+    }
 
-        // if (Redis::setnx($dbThrottleKey, 1)) {
-        //     Redis::expire($dbThrottleKey, self::DB_THROTTLE);
+    public const PEAK_PREFIX = 'user_device_peak:';
 
-            User::query()
-                ->whereKey($userId)
-                ->update([
-                    'online_count' => $this->getDeviceCount($userId),
-                    'last_online_at' => now(),
-                ]);
-        // }
+    public function getPeaks(string $date): array
+    {
+        $result = [];
+        try {
+            $peaks = Redis::hgetall(self::PEAK_PREFIX . $date) ?: [];
+        } catch (\Throwable $e) {
+            throw new \App\Exceptions\ApiException('在线 IP 峰值依赖 Redis，当前无法读取。');
+        }
+        foreach ($peaks as $uid => $json) {
+            $v = json_decode((string) $json, true);
+            if (is_array($v)) {
+                $result[(int) $uid] = $v;
+            }
+        }
+        return $result;
     }
 }

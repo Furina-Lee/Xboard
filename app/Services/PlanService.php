@@ -58,7 +58,7 @@ class PlanService
     public function isPlanAvailableForUser(Plan $plan, User $user): bool
     {
         // 如果是续费
-        if ($user->plan_id === $plan->id) {
+        if ((int) $user->plan_id === (int) $plan->id) {
             return $plan->renew;
         }
 
@@ -85,7 +85,7 @@ class PlanService
             return;
         }
 
-        if ($user->plan_id !== $this->plan->id && !$this->hasCapacity($this->plan)) {
+        if ((int) $user->plan_id !== (int) $this->plan->id && !$this->hasCapacity($this->plan)) {
             throw new ApiException(__('Current product is sold out'));
         }
 
@@ -142,14 +142,14 @@ class PlanService
 
     protected function validateResetTrafficPurchase(User $user): void
     {
-        if (!app(UserService::class)->isAvailable($user) || $this->plan->id !== $user->plan_id) {
+        if (!app(UserService::class)->isAvailable($user) || (int) $this->plan->id !== (int) $user->plan_id) {
             throw new ApiException(__('Subscription has expired or no active subscription, unable to purchase Data Reset Package'));
         }
     }
 
     protected function validatePlanAvailability(User $user): void
     {
-        if ((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && $user->plan_id !== $this->plan->id)) {
+        if ((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && (int) $user->plan_id !== (int) $this->plan->id)) {
             throw new ApiException(__('This subscription has been sold out, please choose another subscription'));
         }
 

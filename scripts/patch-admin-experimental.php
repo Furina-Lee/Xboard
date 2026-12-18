@@ -10,7 +10,7 @@ Q.jsxs("div",{className:"flex items-center justify-between gap-4",children:[
   Q.jsxs("div",{className:"space-y-0.5",children:[
     Q.jsx("label",{htmlFor:"xboard-experimental",className:"text-base font-medium",children:"实验性功能"}),
     Q.jsx("p",{className:"text-sm text-muted-foreground",id:"xboard-experimental-hint",
-      children:"开启节点趋势、掉线与恢复通知、VPS 资产、告警中心、订单队列优化和敏感配置脱敏。保存后自动刷新。关闭后保留已有资产和历史记录。"})
+      children:"开启节点监控、VPS 资产、用户时间线、批量管理、经营分析、异常使用分析、到期提醒设置、下单预览与优惠券推荐，并优化订单队列和敏感配置显示。换购折抵规则独立生效。保存后自动刷新。"})
   ]}),
   Q.jsx(oZt,{id:"xboard-experimental","aria-describedby":"xboard-experimental-hint",
     checked:Boolean(o.watch("experimental_features")),disabled:!r?.data?.site||t,
@@ -39,6 +39,33 @@ JS);
   path,Component:()=>Q.jsx(XboardOperationsPage,{path})
 })) : []),{path:"machine",lazy:
 JS);
+    $source = replaceOnce($source, '{id:"ticket-management",title:"nav:ticketManagement"', <<<'JS'
+...(window.settings?.experimental_features === true ? [
+  {id:"user-operations",title:"用户时间线与批量管理",rawTitle:"用户时间线与批量管理",label:"",href:"/user/operations",icon:Q.jsx(Sf,{size:18})},
+  {id:"user-analytics",title:"经营分析",rawTitle:"经营分析",label:"",href:"/user/analytics",icon:Q.jsx(tf,{size:18})},
+  {id:"user-risk",title:"异常使用分析",rawTitle:"异常使用分析",label:"",href:"/user/risk",icon:Q.jsx(vf,{size:18})}
+] : []),{id:"ticket-management",title:"nav:ticketManagement"
+JS);
+    $source = replaceOnce($source, '{path:"ticket",lazy:', <<<'JS'
+...(window.settings?.experimental_features === true ? ["operations","analytics","risk"].map(path=>({
+  path,Component:()=>Q.jsx(XboardOperationsPage,{path})
+})) : []),{path:"ticket",lazy:
+JS);
+    $source = replaceOnce($source, 'Q.jsx(T8t,{label:n("dialog.fields.lastLoginAt"),', <<<'JS'
+window.settings?.experimental_features === true && Q.jsx("a",{className:"text-primary underline",href:"#/user/operations?id="+i.id,children:"查看用户时间线 →"}),
+Q.jsx(T8t,{label:n("dialog.fields.lastLoginAt"),
+JS);
+    $source = replaceOnce($source, 'e("subscribe.surplus_enable.description")',
+        '"换购时，旧套餐剩余价值最多抵扣优惠后价格的 50%，超出部分不退余额。订阅未到期时，同类套餐不能换成更小的流量额度。"');
+    $source = replaceOnce($source, 'Object.entries({user_id:"string",order_id:"string",',
+        'Object.entries({user_id:"string",order_id:"string",...(window.settings?.experimental_features === true ? {trade_no:"string"} : {}),');
+    $source = replaceOnce($source, 'function y9t(){', <<<'JS'
+function y9t(){
+const fromTimeline = window.settings?.experimental_features === true
+    ? Number(new URLSearchParams(location.hash.split("?")[1]).get("id")) || null : null;
+JS);
+    $source = replaceOnce($source, '[h,g]=H.useState(null),[p,m]=H.useState(aqt.OPENING),[f,_]=H.useState(!1)',
+        '[h,g]=H.useState(fromTimeline),[p,m]=H.useState(aqt.OPENING),[f,_]=H.useState(Boolean(fromTimeline))');
     $source = replaceOnce($source, 'function XboardAdminThemes(){', <<<'JS'
 function XboardOperationsPage({path}) {
   return Q.jsxs(eot,{children:[

@@ -50,6 +50,8 @@ class OrderServiceConcurrencyTest extends TestCase
             'status' => Order::STATUS_PROCESSING,
             'balance_amount' => 1100,
             'total_amount' => 0,
+            // An upgrade created before the cap was introduced must honor its credit once.
+            'surplus_credit' => 321,
         ]);
 
         $before = time();
@@ -60,6 +62,7 @@ class OrderServiceConcurrencyTest extends TestCase
         (new OrderService($secondStaleOrder))->open();
 
         $user->refresh();
+        $this->assertSame(321, $user->balance);
         $this->assertSame(1, $user->reset_count);
         $this->assertSame(Order::STATUS_COMPLETED, Order::findOrFail($order->id)->status);
         $this->assertLessThan($before + (45 * 86400), $user->expired_at);

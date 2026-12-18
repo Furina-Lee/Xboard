@@ -63,6 +63,7 @@ class OrderService
         Plan $plan,
         string $period,
         ?string $couponCode = null,
+        ?int $expectedAmount = null,
     ): Order {
         $userService = app(UserService::class);
         $planService = new PlanService($plan);
@@ -70,7 +71,7 @@ class OrderService
         $planService->validatePurchase($user, $period);
         HookManager::call('order.create.before', [$user, $plan, $period, $couponCode]);
 
-        return DB::transaction(function () use ($user, $plan, $period, $couponCode, $userService) {
+        return DB::transaction(function () use ($user, $plan, $period, $couponCode, $userService, $expectedAmount) {
             $user = User::lockForUpdate()->find($user->id);
             if (!$user) {
                 throw new ApiException(__('The user does not exist'));
@@ -80,27 +81,20 @@ class OrderService
                 throw new ApiException(__('You have an unpaid or pending order, please try again later or cancel it'));
             }
 
-            $newPeriod = PlanService::getPeriodKey($period);
-
-            $order = new Order([
-                'user_id' => $user->id,
-                'plan_id' => $plan->id,
-                'period' => $newPeriod,
-                'trade_no' => Helper::generateOrderNo(),
-                'total_amount' => (int) (optional($plan->prices)[$newPeriod] * 100),
-            ]);
-
-            $orderService = new self($order);
-
-            if ($couponCode) {
-                $orderService->applyCoupon($couponCode);
+            // Revalidate using the locked user's current subscription before any debit.
+            (new PlanService($plan))->validatePurchase($user, $period);
+            [$orderService, $quote] = self::price($user, $plan, $period, $couponCode, true);
+            $order = $orderService->order;
+            if ($expectedAmount !== null && $expectedAmount !== $quote['payable_amount']) {
+                throw new ApiException('订单金额已变化，请重新确认后再下单。');
             }
-
-            $orderService->setVipDiscount($user);
-            $orderService->setOrderType($user);
-
-            if ($user->balance && $order->total_amount > 0) {
-                $orderService->handleUserBalance($user, $userService);
+            $order->trade_no = Helper::generateOrderNo();
+            if ($quote['balance_amount'] > 0) {
+                if (!$userService->addBalance($user->id, -$quote['balance_amount'])) {
+                    throw new ApiException(__('Insufficient balance'));
+                }
+                $order->balance_amount = $quote['balance_amount'];
+                $order->total_amount = $quote['payable_amount'];
             }
 
             $orderService->setInvite(user: $user);
@@ -191,18 +185,24 @@ class OrderService
         $order = $this->order;
         if ($order->period === Plan::PERIOD_RESET_TRAFFIC) {
             $order->type = Order::TYPE_RESET_TRAFFIC;
-        } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id && ($user->expired_at > time() || $user->expired_at === NULL)) {
+        } else if ($user->plan_id !== NULL && (int) $order->plan_id !== (int) $user->plan_id && ($user->expired_at > time() || $user->expired_at === NULL)) {
             if (!(int) admin_setting('plan_change_enable', 1))
                 throw new ApiException('目前不允许更改订阅，请联系客服或提交工单操作');
-            $order->type = Order::TYPE_UPGRADE;
-            if ((int) admin_setting('surplus_enable', 1))
-                $this->getSurplusValue($user, $order);
-            if ($order->surplus_amount >= $order->total_amount) {
-                $order->surplus_credit = (int) ($order->surplus_amount - $order->total_amount);
-                $order->total_amount = 0;
-            } else {
-                $order->total_amount = (int) ($order->total_amount - $order->surplus_amount);
+            $currentPlan = Plan::find($user->plan_id);
+            $newPlan = Plan::findOrFail($order->plan_id);
+            $sameCategory = ($user->expired_at === null) === (PlanService::getPeriodKey($order->period) === Plan::PERIOD_ONETIME);
+            if ($currentPlan && $sameCategory && $newPlan->transfer_enable < $currentPlan->transfer_enable) {
+                throw new ApiException('当前订阅未到期，不支持降级更换套餐，请到期后再购买或联系客服');
             }
+            $order->type = Order::TYPE_UPGRADE;
+            $order->surplus_amount = 0;
+            if ((int) admin_setting('surplus_enable', 1)) {
+                $this->getSurplusValue($user, $order);
+            }
+            // Round the cap down to whole cents. Previously issued orders keep their original credit.
+            $order->surplus_amount = min((int) $order->surplus_amount, intdiv((int) $order->total_amount, 2));
+            $order->surplus_credit = 0;
+            $order->total_amount -= $order->surplus_amount;
         } else if (($user->expired_at === null || $user->expired_at > time()) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
             $order->type = Order::TYPE_RENEWAL;
         } else { // 新购
@@ -216,7 +216,8 @@ class OrderService
         if ($user->discount) {
             $order->discount_amount = $order->discount_amount + ($order->total_amount * ($user->discount / 100));
         }
-        $order->total_amount = $order->total_amount - $order->discount_amount;
+        $order->discount_amount = min($order->total_amount, max(0, (int) round($order->discount_amount ?? 0)));
+        $order->total_amount -= $order->discount_amount;
     }
 
     public function setInvite(User $user): void
@@ -466,37 +467,44 @@ class OrderService
         }
     }
 
-    protected function applyCoupon(string $couponCode): void
+    public static function preview(User $user, Plan $plan, string $period, ?string $couponCode = null): array
     {
-        $couponService = new CouponService($couponCode);
-        if (!$couponService->use($this->order)) {
-            throw new ApiException(__('Coupon failed'));
-        }
-        $this->order->coupon_id = $couponService->getId();
+        (new PlanService($plan))->validatePurchase($user, $period);
+        return self::price($user, $plan, $period, $couponCode, false)[1];
     }
 
-    /**
-     * Summary of handleUserBalance
-     * @param User $user
-     * @param UserService $userService
-     * @return void
-     */
-    protected function handleUserBalance(User $user, UserService $userService): void
+    /** @return array{self,array<string,int>} One price calculation for preview and final checkout. */
+    private static function price(User $user, Plan $plan, string $period, ?string $code, bool $consume): array
     {
-        $remainingBalance = $user->balance - $this->order->total_amount;
-
-        if ($remainingBalance >= 0) {
-            if (!$userService->addBalance($this->order->user_id, -$this->order->total_amount)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $this->order->balance_amount = $this->order->total_amount;
-            $this->order->total_amount = 0;
-        } else {
-            if (!$userService->addBalance($this->order->user_id, -$user->balance)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $this->order->balance_amount = $user->balance;
-            $this->order->total_amount = $this->order->total_amount - $user->balance;
+        $period = PlanService::getPeriodKey($period);
+        $original = (int) round($plan->prices[$period] * 100);
+        if ($original < 0) {
+            throw new ApiException(__('Order amount is invalid'));
         }
+        $order = new Order([
+            'user_id' => $user->id, 'plan_id' => $plan->id,
+            'period' => $period, 'total_amount' => $original,
+        ]);
+        $service = new self($order);
+        if ($code !== null && $code !== '') {
+            $coupon = new CouponService($code, $consume);
+            if (!$coupon->use($order, $consume)) {
+                throw new ApiException(__('Coupon failed'));
+            }
+            $order->coupon_id = $coupon->getId();
+        }
+        $discount = (int) $order->discount_amount;
+        $service->setVipDiscount($user);
+        $service->setOrderType($user);
+        $balance = min(max(0, (int) $user->balance), $order->total_amount);
+        return [$service, [
+            'type' => (int) $order->type,
+            'original_amount' => $original,
+            'coupon_amount' => $discount,
+            'vip_amount' => (int) $order->discount_amount - $discount,
+            'surplus_amount' => (int) $order->surplus_amount,
+            'balance_amount' => $balance,
+            'payable_amount' => $order->total_amount - $balance,
+        ]];
     }
 }

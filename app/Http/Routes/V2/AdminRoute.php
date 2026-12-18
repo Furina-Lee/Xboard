@@ -2,6 +2,8 @@
 namespace App\Http\Routes\V2;
 
 use App\Http\Controllers\V2\Admin\AlertController;
+use App\Http\Controllers\V2\Admin\AnalyticsController;
+use App\Http\Controllers\V2\Admin\RiskController;
 use App\Http\Controllers\V2\Admin\ServerTrendController;
 use App\Http\Controllers\V2\Admin\VpsAssetController;
 use App\Http\Middleware\RequireExperimentalFeatures;
@@ -15,6 +17,7 @@ use App\Http\Controllers\V2\Admin\Server\ManageController;
 use App\Http\Controllers\V2\Admin\Server\MachineController;
 use App\Http\Controllers\V2\Admin\OrderController;
 use App\Http\Controllers\V2\Admin\UserController;
+use App\Http\Controllers\V2\Admin\UserOperationsController;
 use App\Http\Controllers\V2\Admin\StatController;
 use App\Http\Controllers\V2\Admin\NoticeController;
 use App\Http\Controllers\V2\Admin\TicketController;
@@ -41,6 +44,19 @@ class AdminRoute
 
             // Keep route caching independent of the current site setting.
             $router->group(['middleware' => [RequireExperimentalFeatures::class]], function ($router) {
+                $router->get('/user/timeline', [UserOperationsController::class, 'timeline']);
+                $router->post('/user/batchUpdate', [UserOperationsController::class, 'batchUpdate']);
+                $router->get('/user/operations', [UserOperationsController::class, 'operations']);
+                $router->post('/user/reminders', [UserOperationsController::class, 'reminders']);
+                $router->get('/analytics/overview', [AnalyticsController::class, 'overview']);
+                $router->get('/analytics/monthly', [AnalyticsController::class, 'monthly']);
+                $router->get('/analytics/funnel', [AnalyticsController::class, 'funnel']);
+                $router->get('/analytics/churn', [AnalyticsController::class, 'churn']);
+                $router->get('/analytics/retention', [AnalyticsController::class, 'retention']);
+                $router->get('/risk/shared', [RiskController::class, 'shared']);
+                $router->get('/risk/traffic', [RiskController::class, 'traffic']);
+                $router->get('/risk/invite', [RiskController::class, 'invite']);
+                $router->get('/risk/register-ip', [RiskController::class, 'registerIp']);
                 $router->get('/server/trend/overview', [ServerTrendController::class, 'overview']);
                 $router->get('/alert/fetch', [AlertController::class, 'fetch']);
                 $router->get('/vps/fetch', [VpsAssetController::class, 'fetch']);

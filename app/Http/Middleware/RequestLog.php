@@ -30,6 +30,10 @@ class RequestLog
 
             $experimental = ExperimentalFeatures::enabled();
             if ($experimental) {
+                if ($action === 'user.batchUpdate' && (!$request->filled('confirmation') || !$response->isSuccessful())) {
+                    return $response;
+                }
+                unset($data['confirmation']);
                 $data = AuditLogRedactor::redact($data);
                 if (str_starts_with($action, 'vps.')) {
                     // Notes and supplier links are free text. Keep only the asset reference.

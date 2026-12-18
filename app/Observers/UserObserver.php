@@ -21,7 +21,7 @@ class UserObserver
     // Use wasChanged() to detect what was actually modified.
     $syncFields = ['group_id', 'uuid', 'speed_limit', 'device_limit', 'banned', 'expired_at', 'transfer_enable', 'u', 'd', 'plan_id'];
     $needsSync = $user->wasChanged($syncFields);
-    $oldGroupId = $user->wasChanged('group_id') ? $user->getOriginal('group_id') : null;
+    $oldGroupId = $user->wasChanged('group_id') ? ($user->getPrevious()['group_id'] ?? null) : null;
 
     if ($user->wasChanged(['plan_id', 'expired_at'])) {
       $this->recalculateNextResetAt($user);
