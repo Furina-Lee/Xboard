@@ -34,29 +34,42 @@ function ago(ts: number | null): string {
   return `${Math.floor(s / 86400)} 天前`;
 }
 
-function loadOf(m: Machine) {
-  const l = m.load_status;
-  if (!l) return null;
-  return {
-    cpu: Number(l.cpu ?? 0),
-    mem: l.mem && l.mem.total > 0 ? percent(l.mem.used, l.mem.total) : 0,
-    disk: l.disk && l.disk.total > 0 ? percent(l.disk.used, l.disk.total) : 0,
-  };
+function formatUsage(value: number): string {
+  if (value > 0 && value < 0.01) return '<0.01%';
+  return `${Number(value.toFixed(2))}%`;
+}
+
+function cpuOf(m: Machine): number | null {
+  const cpu = m.load_status?.cpu;
+  return cpu != null && Number.isFinite(cpu) && cpu >= 0 && cpu <= 100 ? cpu : null;
 }
 
 function LoadBars({ m }: { m: Machine }) {
-  const l = loadOf(m);
-  if (!l) return <span className="muted small">暂无数据</span>;
+  const l = m.load_status;
+  const metrics = [
+    ['CPU', cpuOf(m)],
+    ['内存', l?.mem && l.mem.total > 0 ? percent(l.mem.used, l.mem.total) : null],
+    ['磁盘', l?.disk && l.disk.total > 0 ? percent(l.disk.used, l.disk.total) : null],
+  ] as const;
   return (
-    <div className="load-bars">
-      {([['CPU', l.cpu], ['内存', l.mem], ['磁盘', l.disk]] as const).map(([k, v]) => (
-        <div className="load-bar" key={k}>
-          <span className="load-bar-label">{k}</span>
-          <Progress value={v} />
-          <span className="load-bar-value">{v.toFixed(0)}%</span>
+    <>
+      <span className="machine-node-count"><Network size={13} />{m.servers_count} 个节点</span>
+      {metrics.every(([, value]) => value == null) ? (
+        <span className="machine-load-empty muted small">暂无数据</span>
+      ) : (
+        <div className="load-bars">
+          {metrics.map(([name, value]) => (
+            <div className="load-bar" key={name}>
+              <span className="load-bar-label">{name}</span>
+              {value == null ? <span /> : <Progress value={value} />}
+              <span className="load-bar-value">
+                {value == null ? '—' : name === 'CPU' ? formatUsage(value) : `${value.toFixed(0)}%`}
+              </span>
+            </div>
+          ))}
         </div>
-      ))}
-    </div>
+      )}
+    </>
   );
 }
 
@@ -155,6 +168,7 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
   const labels = pts.map((p) => formatDate(p.recorded_at).slice(11, 16));
   const st = STATE[machineState(machine)];
   const l = machine.load_status;
+  const cpu = cpuOf(machine);
   const series = [
     { name: 'CPU', color: 'var(--accent)', values: pts.map((p) => Number(p.cpu)) },
     { name: '内存', color: 'var(--info)', values: pts.map((p) => (p.mem_total > 0 ? percent(p.mem_used, p.mem_total) : 0)) },
@@ -165,6 +179,8 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
       <div className="stack" style={{ gap: 18 }}>
         <KV items={[
           ['状态', <Badge tone={st.tone} dot>{st.label}</Badge>],
+          ['CPU 占用', cpu == null ? '暂无数据' : formatUsage(cpu)],
+          ['负载上报时间', formatDate(l?.updated_at)],
           ['内存', l?.mem ? `${formatBytes(l.mem.used)} / ${formatBytes(l.mem.total)}` : '-'],
           ['磁盘', l?.disk ? `${formatBytes(l.disk.used)} / ${formatBytes(l.disk.total)}` : '-'],
           ['添加时间', formatDate(machine.created_at)],
@@ -176,7 +192,7 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
               <div className="chart-legend">
                 {series.map((s) => <span key={s.name}><span className="legend-dot" style={{ background: s.color }} />{s.name}</span>)}
               </div>
-              <LineChart height={220} labels={labels} format={(v) => `${v.toFixed(0)}%`} series={series} />
+              <LineChart height={220} labels={labels} format={formatUsage} labelFormat={(label) => label} series={series} />
             </>
           )}
         </Card>
@@ -270,7 +286,7 @@ export default function MachinesPage() {
       },
     },
     { key: 'load', title: '负载', width: 240, render: (m) => <LoadBars m={m} /> },
-    { key: 'nodes', title: '节点', align: 'right', render: (m) => <span className="num">{m.servers_count}</span> },
+    { key: 'nodes', title: '节点', align: 'right', hideOnMobile: true, render: (m) => <span className="num">{m.servers_count}</span> },
     { key: 'seen', title: '最后心跳', hideOnMobile: true, render: (m) => <span className="muted">{ago(m.last_seen_at)}</span> },
     {
       key: 'actions',
@@ -299,7 +315,7 @@ export default function MachinesPage() {
           <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加服务器</Button>
         </>}
       />
-      <Card padded={false}>
+      <Card padded={false} className="machine-list">
         <div className="toolbar">
           <Segmented
             value={state}

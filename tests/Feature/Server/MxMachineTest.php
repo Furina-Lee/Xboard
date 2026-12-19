@@ -6,6 +6,7 @@ use App\Jobs\StatServerJob;
 use App\Jobs\StatUserJob;
 use App\Models\Server;
 use App\Models\ServerMachine;
+use App\Models\ServerMachineLoadHistory;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -24,6 +25,25 @@ final class MxMachineTest extends TestCase
             ['ws', ['path' => '/ws'], 0],
             ['xhttp', ['path' => '/xhttp'], 1],
         ];
+    }
+
+    public function test_machine_status_preserves_fractional_and_zero_cpu_percentages(): void
+    {
+        $machine = ServerMachine::create(['name' => 'MX', 'token' => 'fixture', 'is_active' => true]);
+        foreach ([0.23, 0.04, 0.0, 100.0] as $cpu) {
+            $this->postJson('/api/v2/server/machine/status', [
+                'machine_id' => $machine->id,
+                'token' => 'fixture',
+                'cpu' => $cpu,
+                'mem' => ['total' => 1024, 'used' => 256],
+            ])->assertOk()->assertJsonPath('data', true);
+
+            $status = $machine->refresh()->load_status;
+            $this->assertIsNumeric($status['cpu']);
+            $this->assertEqualsWithDelta($cpu, $status['cpu'], 0.0001);
+            $history = ServerMachineLoadHistory::where('machine_id', $machine->id)->latest('id')->firstOrFail();
+            $this->assertEqualsWithDelta($cpu, $history->cpu, 0.0001);
+        }
     }
 
     public function test_plan_move_removes_the_old_group_and_adds_the_new_group_after_commit(): void

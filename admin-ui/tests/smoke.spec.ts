@@ -722,6 +722,54 @@ test('节点：开关、批量操作和排序的请求格式', async ({ page }) 
   expect(errors).toEqual([]);
 });
 
+test('服务器负载保留 CPU 小数并独立显示节点数 @mobile', async ({ page, isMobile }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  const machine = machines[0];
+  const samples = [0.23, 0.04, 0, 100, null, undefined];
+  await page.route('**/server/machine/fetch*', (route) => route.fulfill({ json: {
+    data: samples.map((cpu, i) => ({
+      ...machine, id: i + 1, name: `测试机房 ${i + 1}`, servers_count: i === 0 ? 123 : 0,
+      load_status: cpu === undefined ? null : { ...machine.load_status, cpu },
+    })),
+  } }));
+  await page.route('**/server/machine/history*', (route) => route.fulfill({ json: {
+    data: [0.23, 0.04].map((cpu, i) => ({
+      cpu, mem_used: 50, mem_total: 100, disk_used: 30, disk_total: 100, recorded_at: NOW - 60 + i * 60,
+    })),
+  } }));
+  await login(page);
+  await page.goto('/assets/admin-next/#/machines');
+  const rows = page.locator('.machine-list tbody tr');
+  const first = rows.first();
+  await expect(rows.locator('.load-bar:first-child .load-bar-value')).toHaveText(['0.23%', '0.04%', '0%', '100%', '—']);
+  await expect(rows.last().getByText('暂无数据')).toBeVisible();
+  await expect(first.getByRole('progressbar').first()).toHaveAttribute('aria-valuenow', '0.23');
+  await expect(rows.nth(2).locator('.progress-bar').first()).toHaveCSS('width', '0px');
+
+  for (const width of isMobile ? [320, 375, 390, 430, 640] : [641, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    const count = first.locator(isMobile ? '.machine-node-count' : 'td[data-label="节点"] .num');
+    await expect(count).toBeVisible();
+    await expect(count).toHaveText(isMobile ? '123 个节点' : '123');
+    const nodes = (await count.boundingBox())!;
+    const cpu = (await first.locator('.load-bar-value').first().boundingBox())!;
+    if (isMobile) expect(nodes.y + nodes.height).toBeLessThanOrEqual(cpu.y);
+    else expect(cpu.x + cpu.width).toBeLessThanOrEqual(nodes.x);
+    expect(cpu.x + cpu.width).toBeLessThanOrEqual(width);
+    expect(await first.locator('.load-bars').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+
+  await first.locator('.cell-main').click();
+  const detail = page.getByRole('dialog');
+  await expect(detail.getByText('CPU 占用')).toBeVisible();
+  await expect(detail.getByText('0.23%', { exact: true })).toBeVisible();
+  await expect(detail.getByText('负载上报时间')).toBeVisible();
+  await detail.locator('.chart').hover({ position: { x: 55, y: 30 } });
+  await expect(detail.locator('.chart-tip-row').first()).toContainText('0.23%');
+  expect(errors).toEqual([]);
+});
+
 test('服务器、路由、权限组：保存请求格式', async ({ page }) => {
   const errors = collectErrors(page);
   const captured = await mockApi(page);

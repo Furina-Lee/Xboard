@@ -663,10 +663,13 @@ button.todo-item { cursor: pointer; transition: background 0.15s; border-radius:
 .code-block { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); }
 .code-block code { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.6; word-break: break-all; white-space: pre-wrap; color: var(--text); background: none; border: none; padding: 0; }
 
-.load-bars { display: grid; gap: 5px; min-width: 190px; }
-.load-bar { display: grid; grid-template-columns: 30px 1fr 36px; align-items: center; gap: 8px; font-size: 12px; }
+.machine-list .cell-user .stack { min-width: 0; overflow-wrap: anywhere; }
+.machine-node-count { display: none; }
+.load-bars { display: grid; gap: 5px; width: 100%; min-width: 0; }
+.load-bar { display: grid; grid-template-columns: 30px minmax(0, 1fr) 7.5ch; align-items: center; gap: 8px; font-size: 12px; }
 .load-bar-label { color: var(--text-3); }
-.load-bar-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.load-bar .progress:not([aria-valuenow="0"]) .progress-bar { min-width: 2px; }
+.load-bar-value { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
 
 .plain-list { list-style: none; margin: 0; padding: 0; }
 .plain-list li { display: flex; align-items: center; gap: 10px; padding: 11px 18px; border-top: 1px solid var(--border); }
@@ -1266,6 +1269,11 @@ html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
   .table td:has(> .cell-user) { grid-column: 1 / -1; }
   .table td .cell-user { max-width: 100%; min-width: 0; }
   .table td .ellipsis { max-width: 100% !important; }
+  /* 服务器卡片：节点数和负载标题同一行，下面的指标独占整行。 */
+  .machine-list .table tr { grid-template-columns: minmax(0, 1fr); }
+  .machine-list .table td:has(> .machine-node-count) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; row-gap: 5px; }
+  .machine-node-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .load-bars, .machine-load-empty { grid-column: 1 / -1; }
   /* 分页：第一行「共 N 条 + 每页条数」，第二行页码居中，页码多时也不会超出卡片 */
   .pagination { gap: 10px; padding: 12px; }
   .pagination-total { order: 1; width: auto; flex: 1; }

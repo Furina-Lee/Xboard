@@ -303,10 +303,11 @@ export function Empty({ title = '暂无数据', description, action, icon }: { t
 }
 
 export function Progress({ value, tone }: { value: number; tone?: Tone }) {
+  const pct = Math.min(100, Math.max(0, value));
   const t = tone ?? (value >= 90 ? 'danger' : value >= 70 ? 'warning' : 'accent');
   return (
-    <div className="progress" role="progressbar" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100}>
-      <div className={`progress-bar progress-${t}`} style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
+    <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+      <div className={`progress-bar progress-${t}`} style={{ width: `${pct}%` }} />
     </div>
   );
 }

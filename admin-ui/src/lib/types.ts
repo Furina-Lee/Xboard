@@ -47,7 +47,7 @@ export interface Machine {
   notes: string | null;
   is_active: boolean;
   last_seen_at: number | null;
-  load_status: { cpu?: number; mem?: { total: number; used: number }; disk?: { total: number; used: number }; [k: string]: unknown } | null;
+  load_status: { cpu?: number | null; updated_at?: number; mem?: { total: number; used: number }; disk?: { total: number; used: number }; [k: string]: unknown } | null;
   servers_count: number;
   created_at: number;
 }
