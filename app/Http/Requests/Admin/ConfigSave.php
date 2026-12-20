@@ -54,6 +54,8 @@ class ConfigSave extends FormRequest
         'server_token' => 'nullable|min:16',
         'server_pull_interval' => 'integer',
         'server_push_interval' => 'integer',
+        'expiry_remove_enable' => 'boolean',
+        'expiry_grace_seconds' => 'integer|min:0',
         'device_limit_mode' => 'integer',
         'server_ws_enable' => 'boolean',
         'server_ws_url' => 'nullable|url',

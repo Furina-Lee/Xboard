@@ -123,6 +123,33 @@ $source = replaceOnce($source, '      field("node_installer_version", "XBOARD_NO
     . '      field("node_installer_instance", instanceCopy[0], "text", 32),' . "\n"
     . '      Q.jsx("p", {className:"text-sm text-muted-foreground", children:instanceCopy[1]}),');
 
+// Use the existing node settings form and its debounced save in the legacy panel.
+$source = replaceOnce($source, 'server_ws_enable:uy().nullable(),server_ws_url:cy().nullable()',
+    'server_ws_enable:uy().nullable(),server_ws_url:cy().nullable(),expiry_remove_enable:uy(),expiry_grace_seconds:yy().int().nonnegative()');
+$source = replaceOnce($source, 'server_ws_enable:!1,server_ws_url:""',
+    'server_ws_enable:!1,server_ws_url:"",expiry_remove_enable:!0,expiry_grace_seconds:60');
+$expiryAnchor = 'Q.jsx($y,{control:r.control,name:"server_ws_enable",';
+$source = replaceOnce($source, $expiryAnchor, <<<'JS'
+Q.jsx($y,{control:r.control,name:"expiry_remove_enable",render:({field:t})=>Q.jsxs(Gy,{
+  className:"flex flex-row items-center justify-between rounded-lg border p-4",children:[
+    Q.jsxs("div",{className:"space-y-0.5",children:[
+      Q.jsx(Zy,{className:"text-base",children:"到期用户移除通知"}),
+      Q.jsx(Xy,{children:"每分钟检查一次，通知在线 WebSocket 节点移除到期用户。不会删除面板账号。"})
+    ]}),
+    Q.jsx(Yy,{children:Q.jsx(oZt,{checked:t.value??true,onCheckedChange:t.onChange})})
+  ]
+})}),
+r.watch("expiry_remove_enable")&&Q.jsx($y,{control:r.control,name:"expiry_grace_seconds",render:({field:t})=>Q.jsxs(Gy,{
+  children:[
+    Q.jsx(Zy,{className:"text-base",children:"到期通知宽限时间（秒）"}),
+    Q.jsx(Yy,{children:Q.jsx(u8e,{...t,type:"number",min:0,step:1,value:t.value??"",onChange:e=>t.onChange(e.target.value===""?undefined:Number(e.target.value))})}),
+    Q.jsx(Xy,{children:"默认 60 秒。填 0 则在到期后的首次检查时通知，不延长订阅有效期。"}),
+    Q.jsx(Qy,{})
+  ]
+})}),
+JS
+    . $expiryAnchor);
+
 require_once __DIR__ . '/patch-admin-certificate-pin.php';
 $source = patchCertificatePinForm($source);
 require_once __DIR__ . '/patch-admin-experimental.php';

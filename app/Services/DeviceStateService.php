@@ -10,7 +10,7 @@ class DeviceStateService
 {
     private const PREFIX = 'user_devices:';
     private const TTL = 300;                     // device state ttl
-    private const DB_THROTTLE = 10;             // update db throttle
+    private const BATCH_SIZE = 500;
 
     /**
      * 移除 Redis key 的前缀
@@ -18,7 +18,7 @@ class DeviceStateService
     private function removeRedisPrefix(string $key): string
     {
         $prefix = config('database.redis.options.prefix', '');
-        return $prefix ? substr($key, strlen($prefix)) : $key;
+        return $prefix && str_starts_with($key, $prefix) ? substr($key, strlen($prefix)) : $key;
     }
 
     /**
@@ -53,22 +53,53 @@ class DeviceStateService
      */
     public function getNodeDevices(int $nodeId): array
     {
-        $keys = Redis::keys(self::PREFIX . '*');
-        $prefix = "{$nodeId}:";
-        $result = [];
-        foreach ($keys as $key) {
-            $actualKey = $this->removeRedisPrefix($key);
-            $uid = (int) substr($actualKey, strlen(self::PREFIX));
-            $data = Redis::hgetall($actualKey);
+        return $this->getNodesDevices([$nodeId])[$nodeId];
+    }
+
+    /**
+     * 一次扫描获取多个节点的设备。哈希字段的第一个冒号后可能是 IPv6。
+     * @return array<int, array<int, string[]>>
+     */
+    public function getNodesDevices(array $nodeIds): array
+    {
+        $result = array_fill_keys($nodeIds, []);
+        if (!$result) {
+            return [];
+        }
+
+        $keys = array_map([$this, 'removeRedisPrefix'], Redis::keys(self::PREFIX . '*'));
+        foreach ($this->deviceHashes($keys) as $uid => $data) {
             foreach ($data as $field => $timestamp) {
-                if (str_starts_with($field, $prefix)) {
-                    $ip = substr($field, strlen($prefix));
-                    $result[$uid][] = $ip;
+                $separator = strpos($field, ':');
+                if ($separator === false) {
+                    continue;
+                }
+                $nodeId = (int) substr($field, 0, $separator);
+                if (isset($result[$nodeId])) {
+                    $result[$nodeId][$uid][] = substr($field, $separator + 1);
                 }
             }
         }
 
         return $result;
+    }
+
+    /** 分批读取设备哈希，避免每个用户一次往返或一次取回所有用户的哈希。 */
+    private function deviceHashes(array $keys): \Generator
+    {
+        foreach (array_chunk($keys, self::BATCH_SIZE) as $batch) {
+            $hashes = count($batch) === 1 ? [Redis::hgetall($batch[0])] : Redis::pipeline(function ($pipe) use ($batch) {
+                foreach ($batch as $key) {
+                    $pipe->hgetall($key);
+                }
+            });
+            foreach ($batch as $index => $key) {
+                if (!is_array($hashes[$index] ?? null)) {
+                    throw new \RuntimeException('Incomplete device state reply');
+                }
+                yield (int) substr($key, strlen(self::PREFIX)) => $hashes[$index];
+            }
+        }
     }
 
     /**
@@ -91,20 +122,24 @@ class DeviceStateService
      */
     public function clearAllNodeDevices(int $nodeId): array
     {
-        $oldDevices = $this->getNodeDevices($nodeId);
-        $prefix = "{$nodeId}:";
+        return $this->clearNodesDevices([$nodeId]);
+    }
 
-        foreach ($oldDevices as $userId => $ips) {
-            $key = self::PREFIX . $userId;
-            foreach (Redis::hkeys($key) as $field) {
-                if (str_starts_with($field, $prefix)) {
-                    Redis::hdel($key, $field);
-                }
+    /** 同一台机器上的节点共用一次查询，每个受影响用户只更新一次。 */
+    public function clearNodesDevices(array $nodeIds): array
+    {
+        $affected = [];
+        foreach ($this->getNodesDevices($nodeIds) as $nodeId => $devices) {
+            foreach ($devices as $userId => $ips) {
+                $fields = array_map(fn($ip) => "{$nodeId}:{$ip}", $ips);
+                Redis::hdel(self::PREFIX . $userId, ...$fields);
+                $affected[$userId] = true;
             }
-            $this->notifyUpdate($userId);
         }
 
-        return array_keys($oldDevices);
+        $ids = array_keys($affected);
+        $this->notifyUpdates($ids);
+        return $ids;
     }
 
     /**
@@ -152,8 +187,8 @@ class DeviceStateService
     {
         $result = [];
         $now = time();
-        foreach ($userIds as $userId) {
-            $data = Redis::hgetall(self::PREFIX . $userId);
+        $keys = array_map(fn($uid) => self::PREFIX . $uid, $userIds);
+        foreach ($this->deviceHashes($keys) as $userId => $data) {
             if (!empty($data)) {
                 $ips = [];
                 foreach ($data as $field => $timestamp) {
@@ -186,17 +221,34 @@ class DeviceStateService
         return $ip;
     }
 
-    /**
-     * notify update (throttle control)
-     */
     public function notifyUpdate(int $userId): void
     {
-        $ips = $this->getUsersDevices([$userId])[$userId] ?? [];
+        $this->notifyUpdates([$userId]);
+    }
+
+    public function notifyUpdates(array $userIds): void
+    {
+        foreach (array_chunk(array_unique($userIds), self::BATCH_SIZE) as $batch) {
+            $devices = $this->getUsersDevices($batch);
+            $byCount = [];
+            foreach ($batch as $userId) {
+                $byCount[count($devices[$userId] ?? [])][] = $userId;
+            }
+            foreach ($byCount as $count => $ids) {
+                User::query()->whereIn('id', $ids)->update([
+                    'online_count' => $count,
+                    'last_online_at' => now(),
+                ]);
+                foreach ($ids as $userId) {
+                    $this->recordPeak($userId, $devices[$userId] ?? []);
+                }
+            }
+        }
+    }
+
+    private function recordPeak(int $userId, array $ips): void
+    {
         $count = count($ips);
-        User::query()->whereKey($userId)->update([
-            'online_count' => $count,
-            'last_online_at' => now(),
-        ]);
         if ($count < 2) {
             return;
         }

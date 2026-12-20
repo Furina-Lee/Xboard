@@ -233,6 +233,13 @@ export const SECTIONS: SectionDef[] = [
           { key: 'server_ws_url', label: 'WebSocket 地址', type: 'url', placeholder: '留空则使用站点网址', when: (v) => !!v.server_ws_enable },
         ],
       },
+      {
+        title: '订阅到期',
+        fields: [
+          { key: 'expiry_remove_enable', label: '到期用户移除通知', type: 'switch', hint: '每分钟检查一次，通知在线 WebSocket 节点移除到期用户。不会删除面板账号。', full: true },
+          { key: 'expiry_grace_seconds', label: '到期通知宽限时间', type: 'number', suffix: '秒', hint: '默认 60 秒。填 0 则在到期后的首次检查时通知，不延长订阅有效期。', full: true, when: (v) => !!v.expiry_remove_enable },
+        ],
+      },
     ],
   },
   {

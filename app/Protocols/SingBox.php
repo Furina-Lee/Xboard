@@ -328,6 +328,11 @@ class SingBox extends AbstractProtocol
             $this->upgradeSpecialOutboundsToActions();
         }
 
+        // 仅在新内核下升级远程规则集的下载设置，旧内核不识别 http_client。
+        if (version_compare($coreVersion, '1.14', '>=')) {
+            $this->upgradeRuleSetHttpClients();
+        }
+
         // < 1.11.0: rule action 降级为旧出站; 恢复废弃字段
         if (version_compare($coreVersion, '1.11.0', '<')) {
             $this->downgradeActionsToSpecialOutbounds();
@@ -352,7 +357,7 @@ class SingBox extends AbstractProtocol
     {
         // 优先从 UA 提取核心版本
         if (!empty($this->userAgent)) {
-            if (preg_match('/sing-box\s+v?(\d+(?:\.\d+){0,2})/i', $this->userAgent, $matches)) {
+            if (preg_match('/\bsing-box[\/\s]+v?(\d+(?:\.\d+){0,2})/i', $this->userAgent, $matches)) {
                 return $matches[1];
             }
         }
@@ -400,6 +405,22 @@ class SingBox extends AbstractProtocol
             }
             unset($rule);
         }
+    }
+
+    private function upgradeRuleSetHttpClients(): void
+    {
+        if (!is_array($this->config['route']['rule_set'] ?? null)) {
+            return;
+        }
+
+        foreach ($this->config['route']['rule_set'] as &$rule) {
+            if (($rule['type'] ?? null) !== 'remote' || !isset($rule['download_detour'])) {
+                continue;
+            }
+            $rule['http_client'] ??= ['detour' => $rule['download_detour']];
+            unset($rule['download_detour']);
+        }
+        unset($rule);
     }
 
     /**

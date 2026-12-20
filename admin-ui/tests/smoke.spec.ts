@@ -351,7 +351,7 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
           safe: { email_verify: false, safe_mode_enable: false, secure_path: 'admin', email_whitelist_enable: false, email_whitelist_suffix: ['gmail.com'], email_gmail_limit_enable: false, captcha_enable: true, captcha_type: 'turnstile', recaptcha_key: '', recaptcha_site_key: '', recaptcha_v3_secret_key: '', recaptcha_v3_site_key: '', recaptcha_v3_score_threshold: 0.5, turnstile_secret_key: '****************', turnstile_site_key: 'site-old', register_limit_by_ip_enable: false, register_limit_count: 3, register_limit_expire: 60, password_limit_enable: true, password_limit_count: 5, password_limit_expire: 60, recaptcha_enable: true },
           invite: { invite_force: false, invite_commission: 10, invite_gen_limit: 5, invite_never_expire: false, commission_first_time_enable: true, commission_auto_check_enable: true, commission_withdraw_limit: 100, commission_withdraw_method: ['支付宝', 'USDT'], withdraw_close_enable: false, commission_distribution_enable: false, commission_distribution_l1: null, commission_distribution_l2: null, commission_distribution_l3: null },
           subscribe: { plan_change_enable: true, reset_traffic_method: 0, surplus_enable: true, new_order_event_id: 0, renew_order_event_id: 0, change_order_event_id: 0, show_info_to_server_enable: false, show_protocol_to_server_enable: false, default_remind_expire: true, default_remind_traffic: true, subscribe_path: 's' },
-          server: { server_token: '****************', server_pull_interval: 60, server_push_interval: 60, device_limit_mode: 0, server_ws_enable: true, server_ws_url: '' },
+          server: { server_token: '****************', server_pull_interval: 60, server_push_interval: 60, expiry_remove_enable: true, expiry_grace_seconds: 60, device_limit_mode: 0, server_ws_enable: true, server_ws_url: '' },
           email: { email_host: null, email_port: null, email_username: null, email_password: '', email_encryption: null, email_from_address: null, remind_mail_enable: false },
           telegram: { telegram_bot_enable: false, telegram_bot_token: '', telegram_webhook_url: null, telegram_discuss_link: null },
           app: { windows_version: '', windows_download_url: '', macos_version: '', macos_download_url: '', android_version: '', android_download_url: '' },
@@ -962,6 +962,22 @@ test('流量重置记录筛选参数', async ({ page }) => {
   await pick(page.getByRole('combobox', { name: '触发方式' }), 'cron');
   await expect.poll(() => captured.gets.filter((g) => g.path === '/traffic-reset/logs').pop()?.query).toEqual({ trigger_source: 'cron', page: '1', per_page: '20' });
   expect(errors).toEqual([]);
+});
+
+test('节点通信：到期通知可设为零宽限或关闭，不提交其它配置 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/settings/server');
+  const grace = page.locator('label:has-text("到期通知宽限时间") input');
+  await expect(grace).toHaveValue('60');
+  await grace.fill('0');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  const saves = () => captured.filter((c) => c.path === '/config/save').map((c) => c.body);
+  await expect.poll(saves).toEqual([{ expiry_grace_seconds: 0 }]);
+  await page.locator('.setting-switch').filter({ hasText: '到期用户移除通知' }).locator('label.switch').click();
+  await expect(grace).toBeHidden();
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect.poll(saves).toEqual([{ expiry_grace_seconds: 0 }, { expiry_remove_enable: false }]);
 });
 
 test('系统配置：只提交改动字段，敏感字段不改不提交，0/1 开关保持数字', async ({ page }) => {

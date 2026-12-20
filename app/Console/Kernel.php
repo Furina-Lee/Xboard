@@ -37,6 +37,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('check:commission')->everyMinute()->onOneServer()->withoutOverlapping(5);
         $schedule->command('check:ticket')->everyMinute()->onOneServer()->withoutOverlapping(5);
         $schedule->command('check:traffic-exceeded')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
+        $schedule->command('check:expired')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
         foreach (['check:server', 'server:sample-online'] as $command) {
             $schedule->command($command)->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)
                 ->when(fn () => ExperimentalFeatures::enabled());

@@ -7,6 +7,7 @@ use App\Models\Server;
 use App\Protocols\ClashMeta;
 use App\Protocols\General;
 use App\Protocols\Loon;
+use App\Protocols\SingBox;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
 use App\Services\SubscriptionUserAgents;
@@ -110,6 +111,7 @@ class ClientController extends Controller
         if (
             in_array($protocolUserAgent, ['general', 'meta', 'mihomo'], true)
             || ($protocolClassName === ClashMeta::class && ClashMeta::coreVersionFromUserAgent($protocolUserAgent) === null)
+            || ($protocolClassName === SingBox::class && $protocolUserAgent === 'sing-box')
         ) {
             $protocolUserAgent = strtolower($request->header('User-Agent', ''));
         }

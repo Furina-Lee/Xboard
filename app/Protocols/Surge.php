@@ -246,6 +246,12 @@ class Surge extends AbstractProtocol
             // 'tfo=true', 
             'udp-relay=true'
         ];
+        $obfs = $protocol_settings['obfs'] ?? [];
+        $obfsPassword = $obfs['password'] ?? null;
+        if (!empty($obfs['open']) && in_array($obfs['type'] ?? '', ['', 'salamander'], true)
+            && is_string($obfsPassword) && $obfsPassword !== '') {
+            $config[] = "salamander-password={$obfsPassword}";
+        }
         if (data_get($protocol_settings, 'bandwidth.up')) {
             $config[] = "upload-bandwidth={$protocol_settings['bandwidth']['up']}";
         }

@@ -118,6 +118,8 @@ V2 在易支付商户后台的「个人资料 → API 信息」获取密钥，�
 
 在 Alpine Linux（OpenRC）主机上，复制「服务器管理」生成的命令即可在 root 的默认 shell 执行。命令会自动安装 Bash、curl 和 CA 证书。非 root 用户需要 sudo 或 doas 权限。使用旧版自定义安装地址或固定版本时，请先确认脚本支持 Alpine。
 
+在 **系统配置 → 节点通信** 中可以调整「到期用户移除通知」。默认开启，每分钟检查，默认宽限 60 秒。设为 0 时，在到期后的首次检查中通知在线 WebSocket 节点。宽限时间只影响通知，不延长套餐有效期或删除账号。通过 HTTP 拉取用户列表的 MX 节点会在到期后的下一次拉取中更新，续期后恢复。请保持面板调度器运行。可用 `php artisan check:expired --dry-run` 预览待通知的数量，不发送通知或写入同步标记。
+
 节点机的安装、升级、旧版迁移、多实例和运行验收见 [MX-WebSocket-Node 部署文档](https://github.com/Furina-Lee/MX-WebSocket-Node/blob/dev/README.md)。
 
 ## 订阅与 MX 配置

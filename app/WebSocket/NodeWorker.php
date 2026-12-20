@@ -23,7 +23,13 @@ class NodeWorker
     private const HEARTBEAT_INTERVAL = 10;
     private const HEARTBEAT_TTL = 30;
 
+    private const FULL_SYNC_INTERVAL = 0.1;
+    private const FULL_SYNC_BUDGET = 0.05;
+
     private Worker $worker;
+
+    /** @var array<int, TcpConnection> node ID => latest connection awaiting sync */
+    private array $pendingFullSync = [];
 
     private array $handlers = [
         'pong' => [NodeEventHandlers::class, 'handlePong'],
@@ -61,9 +67,16 @@ class NodeWorker
     {
         $this->worker->onWorkerStart = [$this, 'onWorkerStart'];
         $this->worker->onConnect = [$this, 'onConnect'];
-        $this->worker->onWebSocketConnect = [$this, 'onWebSocketConnect'];
-        $this->worker->onMessage = [$this, 'onMessage'];
-        $this->worker->onClose = [$this, 'onClose'];
+        $this->worker->onWebSocketConnect = $this->guarded(
+            'auth',
+            [$this, 'onWebSocketConnect'],
+            fn(TcpConnection $conn) => $conn->close(json_encode([
+                'event' => 'error',
+                'data' => ['message' => 'server unavailable'],
+            ]))
+        );
+        $this->worker->onMessage = $this->guarded('message', [$this, 'onMessage']);
+        $this->worker->onClose = $this->guarded('close', [$this, 'onClose']);
     }
 
     public function onWorkerStart(Worker $worker): void
@@ -75,12 +88,15 @@ class NodeWorker
 
     private function setupTimers(): void
     {
-        Cache::put(self::HEARTBEAT_CACHE_KEY, time(), self::HEARTBEAT_TTL);
-        Timer::add(self::HEARTBEAT_INTERVAL, function () {
+        $heartbeat = $this->guarded('heartbeat', function () {
             Cache::put(self::HEARTBEAT_CACHE_KEY, time(), self::HEARTBEAT_TTL);
         });
+        $heartbeat();
+        Timer::add(self::HEARTBEAT_INTERVAL, $heartbeat);
 
-        Timer::add(self::PING_INTERVAL, function () {
+        Timer::add(self::FULL_SYNC_INTERVAL, $this->guarded('full sync', [$this, 'drainFullSyncQueue']));
+
+        Timer::add(self::PING_INTERVAL, $this->guarded('ping', function () {
             $seen = [];
 
             foreach (NodeRegistry::getConnectedNodeIds() as $nodeId) {
@@ -104,28 +120,108 @@ class NodeWorker
                     }
                 }
             }
-        });
+        }));
 
-        Timer::add(10, function () {
-            $pendingNodeIds = Redis::spop('device:push_pending_nodes', 100);
-            if (empty($pendingNodeIds)) {
-                return;
+        Timer::add(10, $this->guarded('device push', [$this, 'pushPendingDevices']));
+    }
+
+    private function pushPendingDevices(): void
+    {
+        $pending = Redis::spop('device:push_pending_nodes', 100);
+        if (empty($pending)) {
+            return;
+        }
+
+        $service = app(DeviceStateService::class);
+        foreach ($pending as $id) {
+            $nodeId = (int) $id;
+            if (NodeRegistry::isOnline($nodeId)) {
+                // SPOP removes the entire batch. Retry individual failures without dropping the other nodes.
+                $this->guarded(
+                    "device push to node#{$nodeId}",
+                    fn() => NodeEventHandlers::pushDeviceStateToNode($nodeId, $service),
+                    fn() => Redis::sadd('device:push_pending_nodes', $nodeId)
+                )();
             }
+        }
+    }
 
-            $service = app(DeviceStateService::class);
-            foreach ($pendingNodeIds as $nodeId) {
-                $nodeId = (int) $nodeId;
-                if (NodeRegistry::get($nodeId) !== null) {
-                    NodeEventHandlers::pushDeviceStateToNode($nodeId, $service);
+    /**
+     * Workerman stops the whole worker, dropping every node, when a callback
+     * throws. A database or Redis blip must only fail the work at hand.
+     */
+    private function guarded(string $context, callable $callback, ?callable $onFailure = null): \Closure
+    {
+        return function (...$args) use ($context, $callback, $onFailure) {
+            try {
+                return $callback(...$args);
+            } catch (\Throwable $e) {
+                // Exception messages can include query bindings or credentials.
+                $this->logFailure($context, $e);
+                if ($onFailure) {
+                    try {
+                        $onFailure(...$args);
+                    } catch (\Throwable $failure) {
+                        $this->logFailure("{$context} recovery", $failure);
+                    }
                 }
             }
-        });
+        };
+    }
+
+    private function logFailure(string $context, \Throwable $e): void
+    {
+        try {
+            Log::error("[WS] {$context} failed", ['exception_class' => $e::class, 'code' => $e->getCode()]);
+        } catch (\Throwable) {
+            // Logging can use the same unavailable database.
+        }
+    }
+
+    private function queueFullSync(TcpConnection $conn, int $nodeId): void
+    {
+        if (NodeRegistry::get($nodeId) === $conn) {
+            $this->pendingFullSync[$nodeId] = $conn;
+        }
+    }
+
+    /**
+     * Push queued full syncs for a short time slice, then yield to the event
+     * loop so handshakes and node messages are never stuck behind them.
+     *
+     * @return int number of syncs still queued
+     */
+    public function drainFullSyncQueue(): int
+    {
+        $deadline = microtime(true) + self::FULL_SYNC_BUDGET;
+
+        while ($this->pendingFullSync && microtime(true) < $deadline) {
+            $nodeId = array_key_first($this->pendingFullSync);
+            $conn = $this->pendingFullSync[$nodeId];
+            unset($this->pendingFullSync[$nodeId]);
+
+            // Closed or replaced while waiting: nobody is listening any more.
+            if (NodeRegistry::get($nodeId) !== $conn || !NodeRegistry::isOnline($nodeId)) {
+                continue;
+            }
+
+            $this->guarded("full sync of node#{$nodeId}", function () use ($conn, $nodeId) {
+                $node = Server::find($nodeId);
+                if (!$node || (isset($conn->machineId) && (!$node->enabled || (int) $node->machine_id !== $conn->machineId))) {
+                    return;
+                }
+                NodeEventHandlers::pushFullSync($conn, $node);
+            }, fn() => $conn->close())();
+        }
+
+        return count($this->pendingFullSync);
     }
 
     public function onConnect(TcpConnection $conn): void
     {
         $conn->authTimer = Timer::add(self::AUTH_TIMEOUT, function () use ($conn) {
-            if (empty($conn->nodeId) && empty($conn->machineNodeIds)) {
+            unset($conn->authTimer);
+            if (empty($conn->nodeId) && empty($conn->machineId)) {
                 $conn->close(json_encode([
                     'event' => 'error',
                     'data' => ['message' => 'auth timeout'],
@@ -147,6 +243,7 @@ class NodeWorker
 
         if (isset($conn->authTimer)) {
             Timer::del($conn->authTimer);
+            unset($conn->authTimer);
         }
 
         // 判断认证模式
@@ -199,7 +296,8 @@ class NodeWorker
             'data' => ['node_id' => $nodeId, 'traffic_report_ack' => true],
         ]));
 
-        NodeEventHandlers::pushFullSync($conn, $node);
+        // Sync after the handshake has been answered, see drainFullSyncQueue().
+        $this->queueFullSync($conn, $nodeId);
     }
 
     /**
@@ -225,21 +323,20 @@ class NodeWorker
         $nodes = ServerService::getMachineNodes($machine);
 
         $machine->forceFill(['last_seen_at' => now()->timestamp])->saveQuietly();
+
+        // 连接上记录所属机器和节点列表（先于注册，保证中途失败时 onClose 能完整清理）
+        $nodeIds = $nodes->pluck('id')->all();
+        $conn->machineId = $machineId;
+        $conn->machineNodeIds = $nodeIds;
+
         NodeRegistry::addMachine($machineId, $conn);
 
         // 把同一个连接注册到该机器下所有节点
-        $nodeIds = [];
-        $deviceService = app(DeviceStateService::class);
-        foreach ($nodes as $node) {
-            NodeRegistry::add($node->id, $conn);
-            Cache::put("node_ws_alive:{$node->id}", true, 86400);
-            $deviceService->clearAllNodeDevices($node->id);
-            $nodeIds[] = $node->id;
+        foreach ($nodeIds as $nodeId) {
+            NodeRegistry::add($nodeId, $conn);
+            Cache::put("node_ws_alive:{$nodeId}", true, 86400);
         }
-
-        // 连接上记录所属机器和节点列表
-        $conn->machineId = $machineId;
-        $conn->machineNodeIds = $nodeIds;
+        app(DeviceStateService::class)->clearNodesDevices($nodeIds);
 
         Log::debug("[WS] Machine#{$machineId} connected, nodes: " . implode(',', $nodeIds), [
             'remote' => $conn->getRemoteIp(),
@@ -256,9 +353,9 @@ class NodeWorker
             ],
         ]));
 
-        // 为每个节点推送完整同步
-        foreach ($nodes as $node) {
-            NodeEventHandlers::pushFullSync($conn, $node);
+        // 握手应答之后再逐个推送完整同步，见 drainFullSyncQueue()
+        foreach ($nodeIds as $nodeId) {
+            $this->queueFullSync($conn, $nodeId);
         }
     }
 
@@ -272,16 +369,21 @@ class NodeWorker
         $event = $msg['event'] ?? '';
 
         // 机器连接：从消息中读取 node_id 来分派到具体节点
-        if (!empty($conn->machineNodeIds)) {
+        if (!empty($conn->machineId)) {
+            if (NodeRegistry::getMachine($conn->machineId) !== $conn) {
+                return;
+            }
             if ($event === 'pong') {
                 foreach ($conn->machineNodeIds as $nid) {
-                    Cache::put("node_ws_alive:{$nid}", true, 86400);
+                    if (NodeRegistry::get($nid) === $conn) {
+                        Cache::put("node_ws_alive:{$nid}", true, 86400);
+                    }
                 }
                 return;
             }
 
             $nodeId = (int) ($msg['data']['node_id'] ?? 0);
-            if ($nodeId <= 0 || !in_array($nodeId, $conn->machineNodeIds, true)) {
+            if ($nodeId <= 0 || NodeRegistry::get($nodeId) !== $conn || !in_array($nodeId, $conn->machineNodeIds, true)) {
                 return;
             }
             if (isset($this->handlers[$event])) {
@@ -293,7 +395,7 @@ class NodeWorker
 
         // 旧模式：单节点
         $nodeId = $conn->nodeId ?? null;
-        if (isset($this->handlers[$event]) && $nodeId) {
+        if (isset($this->handlers[$event]) && $nodeId && NodeRegistry::get($nodeId) === $conn) {
             $handler = $this->handlers[$event];
             $handler($conn, $nodeId, $msg['data'] ?? []);
         }
@@ -301,49 +403,42 @@ class NodeWorker
 
     public function onClose(TcpConnection $conn): void
     {
-        $service = app(DeviceStateService::class);
+        if (isset($conn->authTimer)) {
+            Timer::del($conn->authTimer);
+            unset($conn->authTimer);
+        }
 
-        // 机器模式：清理所有关联节点
-        if (!empty($conn->machineNodeIds)) {
-            $machineId = $conn->machineId ?? 'unknown';
-            foreach ($conn->machineNodeIds as $nodeId) {
+        // A graceful close can finish after a replacement has reported new devices.
+        // Detach every owned mapping before any fallible cache or database operation.
+        if (isset($conn->machineId)) {
+            NodeRegistry::removeMachine($conn->machineId, $conn);
+        }
+        $nodeIds = $conn->machineNodeIds ?? (isset($conn->nodeId) ? [$conn->nodeId] : []);
+        $detached = [];
+        foreach ($nodeIds as $nodeId) {
+            if (($this->pendingFullSync[$nodeId] ?? null) === $conn) {
+                unset($this->pendingFullSync[$nodeId]);
+            }
+            if (NodeRegistry::get($nodeId) === $conn) {
                 NodeRegistry::remove($nodeId, $conn);
-                Cache::forget("node_ws_alive:{$nodeId}");
-
-                $affectedUserIds = $service->clearAllNodeDevices($nodeId);
-                foreach ($affectedUserIds as $userId) {
-                    $service->notifyUpdate($userId);
-                }
+                $detached[] = $nodeId;
             }
-
-            if (!empty($conn->machineId)) {
-                NodeRegistry::removeMachine((int) $conn->machineId, $conn);
-            }
-
-            Log::debug("[WS] Machine#{$machineId} disconnected", [
-                'nodes' => $conn->machineNodeIds,
-                'total' => NodeRegistry::count(),
-                'machines' => NodeRegistry::machineCount(),
-            ]);
+        }
+        if (!$detached) {
             return;
         }
 
-        // 旧模式：单节点
-        if (!empty($conn->nodeId)) {
-            $nodeId = $conn->nodeId;
-            NodeRegistry::remove($nodeId, $conn);
-            Cache::forget("node_ws_alive:{$nodeId}");
-
-            $affectedUserIds = $service->clearAllNodeDevices($nodeId);
-            foreach ($affectedUserIds as $userId) {
-                $service->notifyUpdate($userId);
-            }
-
-            Log::debug("[WS] Node#{$nodeId} disconnected", [
-                'total' => NodeRegistry::count(),
-                'affected_users' => count($affectedUserIds),
-            ]);
+        foreach ($detached as $nodeId) {
+            $this->guarded("clear heartbeat of node#{$nodeId}", fn() => Cache::forget("node_ws_alive:{$nodeId}"))();
         }
+        app(DeviceStateService::class)->clearNodesDevices($detached);
+
+        Log::debug('[WS] Disconnected', [
+            'machine_id' => $conn->machineId ?? null,
+            'nodes' => $detached,
+            'total' => NodeRegistry::count(),
+            'machines' => NodeRegistry::machineCount(),
+        ]);
     }
 
     private function subscribeRedis(): void
@@ -367,7 +462,7 @@ class NodeWorker
         $prefix = config('database.redis.options.prefix', '');
         $channel = $prefix . 'node:push';
 
-        $redis->subscribe([$channel], function ($chan, $message) {
+        $redis->subscribe([$channel], $this->guarded('redis push', function ($chan, $message) {
             $payload = json_decode($message, true);
             if (!is_array($payload)) {
                 return;
@@ -402,7 +497,7 @@ class NodeWorker
             if ($sent) {
                 Log::debug("[WS] Pushed {$event} to node#{$nodeId}");
             }
-        });
+        }));
 
         Log::info("[WS] Subscribed to Redis channel: {$channel}");
     }
