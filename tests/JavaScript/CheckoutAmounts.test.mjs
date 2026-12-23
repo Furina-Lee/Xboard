@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
-import {handlingFee, createPricing} from '../../public/assets/user/xboard/achen-1.4.4/chunks/CheckoutAmounts.js';
+import {handlingFee, createPricing} from '../../public/assets/user/xboard/achen-1.4.4/chunks-v2/CheckoutAmounts.js';
 
 const valid = {
   original_amount:10000, coupon_amount:1000, vip_amount:500, surplus_amount:4250,

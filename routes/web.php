@@ -29,17 +29,13 @@ Route::get('/', function (Request $request) {
         }
     }
 
-    $theme = admin_setting('frontend_theme', 'Xboard');
+    $theme = admin_setting('frontend_theme', ThemeService::DEFAULT_THEME);
     $themeService = new ThemeService();
 
     try {
-        if (!$themeService->exists($theme)) {
-            if ($theme !== 'Xboard') {
-                Log::warning('Theme not found, switching to default theme', ['theme' => $theme]);
-                $theme = 'Xboard';
-                admin_setting(['frontend_theme' => $theme]);
-            }
-            $themeService->switch($theme);
+        if (!$themeService->getThemeViewPath($theme)) {
+            Log::warning('Theme unavailable, using built-in theme for this request', ['theme' => $theme]);
+            $theme = ThemeService::DEFAULT_THEME;
         }
 
         if (!$themeService->getThemeViewPath($theme)) {

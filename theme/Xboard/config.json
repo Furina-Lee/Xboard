@@ -1,7 +1,7 @@
 {
-  "name": "Xboard",
-  "description": "achen 用户主题",
-  "version": "1.4.4",
+  "name": "Mira",
+  "description": "默认增强版 · 支持下单金额预览、优惠券推荐和手续费试算",
+  "version": "1.0.0",
   "author": "achen",
   "author_email": "wapyyds@outlook.com",
   "configs": [

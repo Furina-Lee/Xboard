@@ -3,9 +3,9 @@ FROM composer:2.10.3 AS composer
 FROM php:8.2-cli-bookworm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends unzip \
+    && apt-get install -y --no-install-recommends unzip libzip-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && docker-php-ext-install bcmath pcntl
+    && docker-php-ext-install bcmath pcntl zip
 
 WORKDIR /app
 

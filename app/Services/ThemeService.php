@@ -15,11 +15,25 @@ class ThemeService
     private const USER_THEME_DIR = '/storage/theme/';
     private const CONFIG_FILE = 'config.json';
     private const SETTING_PREFIX = 'theme_';
-    private const SYSTEM_THEMES = ['Xboard', 'v2board'];
+    // The enhanced theme keeps its original ID so existing selections and settings survive upgrades.
+    public const DEFAULT_THEME = 'Xboard';
+    private const SYSTEM_THEMES = [self::DEFAULT_THEME, 'AchenBuiltin'];
+    private const BUILTIN_NAMES = ['mira', 'achen'];
 
     public function __construct()
     {
         $this->registerThemeViewPaths();
+    }
+
+    private function isSystemTheme(string $name): bool
+    {
+        return in_array(strtolower($name), array_map('strtolower', self::SYSTEM_THEMES), true);
+    }
+
+    private function isReservedName(string $name): bool
+    {
+        // Older releases reserved v2board for writes but could still read an installed copy.
+        return $this->isSystemTheme($name) || strtolower($name) === 'v2board';
     }
 
     /**
@@ -34,7 +48,8 @@ class ThemeService
 
         $userPath = base_path(self::USER_THEME_DIR);
         if (File::exists($userPath)) {
-            View::prependNamespace('theme', $userPath);
+            // Resolve the template and config from the same directory (system first).
+            View::addNamespace('theme', $userPath);
         }
     }
 
@@ -47,7 +62,8 @@ class ThemeService
         if (!$themePath) {
             return null;
         }
-        return $themePath . '/dashboard.blade.php';
+        $file = $themePath . '/dashboard.blade.php';
+        return File::isFile($file) ? $file : null;
     }
 
     /**
@@ -80,6 +96,9 @@ class ThemeService
         return collect(File::directories($path))
             ->mapWithKeys(function ($dir) use ($canDelete) {
                 $name = basename($dir);
+                if ($canDelete && $this->isSystemTheme($name)) {
+                    return [];
+                }
                 if (
                     !File::exists($dir . '/' . self::CONFIG_FILE) ||
                     !File::exists($dir . '/dashboard.blade.php')
@@ -91,7 +110,10 @@ class ThemeService
                     return [];
                 }
 
-                $config['can_delete'] = $canDelete && $name !== admin_setting('current_theme');
+                if ($canDelete && in_array(strtolower((string) ($config['name'] ?? $name)), self::BUILTIN_NAMES, true)) {
+                    $config['name'] = ($config['name'] ?? $name) . '（自定义）';
+                }
+                $config['can_delete'] = $canDelete && !$this->isReservedName($name) && $name !== admin_setting('current_theme');
                 $config['is_system'] = !$canDelete;
                 return [$name => $config];
             })->toArray();
@@ -129,11 +151,18 @@ class ThemeService
             }
 
             $config = json_decode(File::get($configFile), true);
-            if (empty($config['name'])) {
+            if (empty($config['name']) || !is_string($config['name'])) {
                 throw new Exception('Theme name not configured');
             }
 
-            if (in_array($config['name'], self::SYSTEM_THEMES)) {
+            $name = $config['name'];
+            $targetPath = base_path(self::USER_THEME_DIR . $name);
+            // Display names were available to custom themes before the built-ins were renamed.
+            // Only existing installations may use them for a version-checked upgrade.
+            $existing = File::isFile($targetPath . '/' . self::CONFIG_FILE)
+                && File::isFile($targetPath . '/dashboard.blade.php');
+            if ($this->isReservedName($name) ||
+                (!$existing && in_array(strtolower($name), self::BUILTIN_NAMES, true))) {
                 throw new Exception('Cannot upload theme with same name as system theme');
             }
 
@@ -146,7 +175,6 @@ class ThemeService
                 File::makeDirectory($userThemePath, 0755, true);
             }
 
-            $targetPath = $userThemePath . $config['name'];
             if (File::exists($targetPath)) {
                 $oldConfigFile = $targetPath . '/config.json';
                 if (!File::exists($oldConfigFile)) {
@@ -198,7 +226,7 @@ class ThemeService
                 throw new Exception('Theme not found');
             }
 
-            if (!File::exists($this->getThemeViewPath($theme))) {
+            if (!$this->getThemeViewPath($theme)) {
                 throw new Exception('Theme view file not found');
             }
 
@@ -226,7 +254,7 @@ class ThemeService
     public function delete(string $theme): bool
     {
         try {
-            if (in_array($theme, self::SYSTEM_THEMES)) {
+            if ($this->isReservedName($theme)) {
                 throw new Exception('System theme cannot be deleted');
             }
 
@@ -266,6 +294,10 @@ class ThemeService
         $systemPath = base_path(self::SYSTEM_THEME_DIR . $theme);
         if (File::exists($systemPath)) {
             return $systemPath;
+        }
+
+        if ($this->isSystemTheme($theme)) {
+            return null;
         }
 
         $userPath = base_path(self::USER_THEME_DIR . $theme);
