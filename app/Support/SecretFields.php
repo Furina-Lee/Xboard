@@ -46,7 +46,7 @@ final class SecretFields
         return $data;
     }
 
-    /** A form opened before switching off must never persist the placeholder. */
+    /** Never persist a placeholder sent back by a settings form. */
     public static function restore(array $input, array $saved, bool $preserve, array $schema = []): array
     {
         foreach ($input + $saved as $key => $value) {

@@ -2,10 +2,10 @@
 
 namespace App\Console\Commands;
 
-use App\Support\ExperimentalFeatures;
 use App\Services\ServerMonitor;
 use App\Models\ServerOnlineLog;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 /**
  * 每 5 分钟记录一次各节点在线人数和是否在线，供后台「节点趋势」使用；顺带清理 30 天前的记录。
@@ -21,18 +21,18 @@ class SampleServerOnline extends Command
 
     public function handle(): int
     {
-        if (!ExperimentalFeatures::enabled()) {
-            $this->warn('请先在系统配置 → 站点设置中启用实验性功能。');
-            return self::FAILURE;
-        }
-
         $now = time();
         // 对齐到 5 分钟，同一时段重复执行不会多记
         $slot = $now - $now % 300;
         $rows = [];
+        $heartbeats = [];
         foreach (ServerMonitor::snapshot() as $id => $item) {
             if (!$item['last']) {
                 continue;
+            }
+            // Retain the last heartbeat after the cache expires, once per parent.
+            if (!$item['server']->parent_id) {
+                $heartbeats[$id] = ['server_id' => $id, 'last_check_at' => $item['last']];
             }
             $rows[] = [
                 'server_id' => $id,
@@ -41,6 +41,11 @@ class SampleServerOnline extends Command
                 'recorded_at' => $slot,
             ];
         }
+        foreach (array_chunk($heartbeats, 200) as $chunk) {
+            DB::table('v2_server_monitor')->upsert($chunk, ['server_id'], ['last_check_at']);
+        }
+        DB::table('v2_server_monitor')->whereIntegerNotInRaw('server_id', array_keys($heartbeats))->delete();
+
         foreach (array_chunk($rows, 200) as $chunk) {
             ServerOnlineLog::upsert($chunk, ['server_id', 'recorded_at'], ['online', 'is_online']);
         }

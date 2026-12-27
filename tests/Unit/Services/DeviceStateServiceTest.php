@@ -102,7 +102,6 @@ class DeviceStateServiceTest extends TestCase
 
     public function test_batched_counts_keep_the_peak_after_a_disconnect(): void
     {
-        admin_setting(['experimental_features' => 1]);
         $this->fakeHashes([
             1 => ['10:192.0.2.1' => time(), '11:192.0.2.1' => time(), '12:2001:db8::1' => time()],
             2 => ['10:192.0.2.1' => time()],

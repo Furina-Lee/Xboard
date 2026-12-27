@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Support\ExperimentalFeatures;
 use App\Services\VpsAssetService;
 use Illuminate\Console\Command;
 
@@ -21,11 +20,6 @@ class ImportVpsAssets extends Command
 
     public function handle(VpsAssetService $service): int
     {
-        if (!ExperimentalFeatures::enabled()) {
-            $this->warn('请先在系统配置 → 站点设置中启用实验性功能。');
-            return self::FAILURE;
-        }
-
         $file = (string) $this->argument('file');
         if (!is_file($file) || !is_readable($file)) {
             $this->error("读不到文件：{$file}");

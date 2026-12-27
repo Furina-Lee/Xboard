@@ -26,11 +26,11 @@ export default function AlertsPage() {
     <>
       <PageHeader
         title="告警中心"
-        description="定时任务、队列、节点、邮件、工单等需要你处理的问题汇总在这里，每分钟刷新一次。节点掉线还会通过 Telegram 通知。"
+        description="定时任务、队列、流量配额、邮件、工单等告警每分钟刷新一次。"
         actions={<Button icon={<RefreshCw size={15} />} onClick={reload} loading={loading}>刷新</Button>}
       />
       {!data ? (loading ? <Spinner /> : <Empty title="加载失败" description={error ? String(error) : undefined} action={<Button onClick={reload}>重试</Button>} />) : !data.length ? (
-        <Card><Empty title="一切正常" description="定时任务、队列、节点、邮件和工单都没有需要处理的问题" icon={<ShieldCheck size={24} />} /></Card>
+        <Card><Empty title="一切正常" description="定时任务、队列、流量配额、邮件和工单都没有需要处理的问题" icon={<ShieldCheck size={24} />} /></Card>
       ) : (
         <>
           <div className="alert-summary">

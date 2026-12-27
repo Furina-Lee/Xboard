@@ -25,13 +25,13 @@ jobs:
         run: |
           docker run --rm --network none --entrypoint php -v "$PWD/public/assets/admin:/app/public/assets/admin" xboard-tests scripts/patch-admin-mc1.php
           node --check "public/assets/admin/$(node -p "require('./public/assets/admin/manifest.json')['index.html'].file")"
-          node --check public/js/admin-experimental.js
+          node --check public/js/admin-operations.js
           assets=public/assets/user/xboard/achen-1.4.4
           for module in "$assets"/*.js "$assets"/chunks-v2/*.js; do
             node --input-type=module --check < "$module"
           done
           node --test tests/JavaScript/*.test.mjs
-      - name: Check all tests including EPay, orders, MX, subscriptions and experimental features
+      - name: Check all tests including EPay, orders, MX, subscriptions and admin operations
         run: docker run --rm --network none xboard-tests
 
   publish:

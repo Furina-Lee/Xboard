@@ -22,8 +22,8 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-构建会重新生成 `../public/assets/admin-next/`。提交时同时包含源码、manifest 和全部带哈希的 JS、CSS 文件。生产入口由 `resources/views/admin-next.blade.php` 注入站点设置，默认从原后台地址加载，保留 `/next` 兼容入口。显式指定 `?legacy=1` 或关闭实验性功能可使用旧版。构建目录不包含独立 HTML。
+构建会重新生成 `../public/assets/admin-next/`。提交时同时包含源码、manifest 和全部带哈希的 JS、CSS 文件。生产入口由 `resources/views/admin-next.blade.php` 注入站点设置，默认从原后台地址加载，保留 `/next` 兼容入口。显式指定 `?legacy=1` 可使用旧版。构建目录不包含独立 HTML。
 
-Playwright 使用本地回环端口 4173 和测试接口，覆盖桌面与手机交互。已有 Chromium 浏览器时，可通过 `CHROMIUM_PATH` 指定浏览器可执行文件。项目根目录的 PHP 测试检查入口、开关、资源完整性和后端逻辑。
+Playwright 使用本地回环端口 4173 和测试接口，覆盖桌面与手机交互。已有 Chromium 浏览器时，可通过 `CHROMIUM_PATH` 指定浏览器可执行文件。项目根目录的 PHP 测试检查新旧入口、管理员权限、资源完整性和后端逻辑。
 
 用户端主题、旧版后台主题和新版个人风格各自独立。MX 与 V1 / V2 支付配置使用现有管理接口，切勿在测试中填写生产密钥或连接正式收款账户。

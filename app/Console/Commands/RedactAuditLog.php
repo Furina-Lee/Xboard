@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Support\ExperimentalFeatures;
 use App\Models\AdminAuditLog;
 use App\Support\AuditLogRedactor;
 use Illuminate\Console\Command;
@@ -21,11 +20,6 @@ class RedactAuditLog extends Command
 
     public function handle(): int
     {
-        if (!ExperimentalFeatures::enabled()) {
-            $this->warn('请先在系统配置 → 站点设置中启用实验性功能。');
-            return self::FAILURE;
-        }
-
         $batch = max(100, (int) $this->option('batch'));
         $dryRun = (bool) $this->option('dry-run');
         $scanned = 0;

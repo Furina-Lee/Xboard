@@ -2,7 +2,6 @@
 
 namespace App\Console;
 
-use App\Support\ExperimentalFeatures;
 use App\Services\Plugin\PluginManager;
 use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
@@ -38,13 +37,10 @@ class Kernel extends ConsoleKernel
         $schedule->command('check:ticket')->everyMinute()->onOneServer()->withoutOverlapping(5);
         $schedule->command('check:traffic-exceeded')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
         $schedule->command('check:expired')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
-        foreach (['check:server', 'server:sample-online'] as $command) {
-            $schedule->command($command)->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)
-                ->when(fn () => ExperimentalFeatures::enabled());
-        }
+        $schedule->command('server:sample-online')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
 
         $schedule->command('telegram:remind-expire')->hourly()->onOneServer()->withoutOverlapping(60)
-            ->when(fn () => ExperimentalFeatures::enabled() && (int) admin_setting('experimental_remind_enable', 0));
+            ->when(fn () => (int) admin_setting('experimental_remind_enable', 0));
 
         // reset
         $schedule->call(fn () => DB::table('node_traffic_reports')

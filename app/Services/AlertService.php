@@ -27,7 +27,6 @@ class AlertService
         $alerts = array_filter([
             $this->schedule(),
             $this->horizon(),
-            $this->offlineServers(),
             $this->serverTraffic(),
             $this->failedJobs(),
             $this->mailFailures(),
@@ -54,7 +53,7 @@ class AlertService
             return null;
         }
         return $this->alert('schedule', 'danger', '定时任务没有运行',
-            $last ? '最后一次运行在 ' . date('Y-m-d H:i', $last) . '。到期提醒、佣金发放、流量重置、节点掉线告警都会停。' : '从未记录到定时任务运行。请检查服务器上的 schedule:run 是否已加入 crontab。',
+            $last ? '最后一次运行在 ' . date('Y-m-d H:i', $last) . '。到期提醒、佣金发放、流量重置和节点采样都会暂停。' : '从未记录到定时任务运行。请检查服务器上的 schedule:run 是否已加入 crontab。',
             1, '/system');
     }
 
@@ -83,19 +82,6 @@ class AlertService
             return null;
         }
         return $this->alert('failed_jobs', 'warning', "最近有 {$failed} 个队列任务失败", '可在系统状态里查看失败原因。', $failed, '/system');
-    }
-
-    private function offlineServers(): ?array
-    {
-        $now = time();
-        $items = ServerMonitor::snapshot()
-            ->filter(fn ($item) => !$item['server']->parent_id && $item['last'] && !$item['online'])
-            ->map(fn ($item) => $item['server']->name . '（已 ' . self::ago($now - $item['last']) . ' 无心跳）')
-            ->values()->all();
-        if (!$items) {
-            return null;
-        }
-        return $this->alert('server_offline', 'danger', count($items) . ' 个节点掉线', '启用中的主节点超过 10 分钟没有心跳。', count($items), '/server-trend', $items);
     }
 
     private function serverTraffic(): ?array
@@ -204,16 +190,5 @@ class AlertService
             return null;
         }
         return $this->alert('vps_traffic', 'warning', count($items) . ' 台 VPS 月流量将用完', '已用流量达到商家月流量额度的 90%，超出后可能限速或额外计费。', count($items), '/vps', $items);
-    }
-
-    private static function ago(int $seconds): string
-    {
-        if ($seconds < 3600) {
-            return intdiv($seconds, 60) . ' 分钟';
-        }
-        if ($seconds < 86400) {
-            return intdiv($seconds, 3600) . ' 小时';
-        }
-        return intdiv($seconds, 86400) . ' 天';
     }
 }

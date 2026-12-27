@@ -253,9 +253,6 @@ class DeviceStateService
             return;
         }
         try {
-            if (!\App\Support\ExperimentalFeatures::enabled()) {
-                return;
-            }
             // Only the number of distinct networks is needed, never their addresses.
             $data = json_encode([
                 'n' => $count, 'at' => time(),

@@ -154,10 +154,6 @@ function SectionForm({ section, original, onSaved, onDirty }: { section: Section
     setError('');
     try {
       await api.post('/config/save', patch);
-      if ('experimental_features' in patch && !Number(patch.experimental_features)) {
-        window.location.assign('/' + (newPath || getSettings().secure_path) + '?legacy=1#/');
-        return;
-      }
       if (newPath && newPath !== getSettings().secure_path) {
         fb.success('已保存，正在跳转到新的后台地址…');
         setTimeout(() => { window.location.href = `/${newPath}#/settings/safe`; }, 800);

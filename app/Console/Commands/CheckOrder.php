@@ -2,14 +2,9 @@
 
 namespace App\Console\Commands;
 
-use App\Support\ExperimentalFeatures;
 use App\Jobs\OrderHandleJob;
-use App\Services\OrderService;
 use Illuminate\Console\Command;
 use App\Models\Order;
-use App\Models\User;
-use App\Models\Plan;
-use Illuminate\Support\Facades\DB;
 
 class CheckOrder extends Command
 {
@@ -44,17 +39,12 @@ class CheckOrder extends Command
      */
     public function handle()
     {
-        $orders = Order::whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING]);
-        if (ExperimentalFeatures::enabled()) {
-            // Only the pending state needs to wait. Keep processing orders eligible for retries.
-            $orders->where(fn ($query) => $query
+        // Processing orders need retries. Pending orders only need handling once they time out.
+        Order::whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+            ->where(fn ($query) => $query
                 ->where('status', Order::STATUS_PROCESSING)
-                ->orWhere('created_at', '<=', time() - OrderHandleJob::PENDING_TIMEOUT));
-        } else {
-            $orders->orderBy('created_at', 'ASC');
-        }
-
-        $orders->lazyById(200)
+                ->orWhere('created_at', '<=', time() - OrderHandleJob::PENDING_TIMEOUT))
+            ->lazyById(200)
             ->each(function ($order) {
                 OrderHandleJob::dispatch($order->trade_no);
             });

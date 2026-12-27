@@ -4,7 +4,6 @@ namespace App\Http\Middleware;
 
 use App\Models\AdminAuditLog;
 use App\Support\AuditLogRedactor;
-use App\Support\ExperimentalFeatures;
 use Closure;
 
 class RequestLog
@@ -28,21 +27,17 @@ class RequestLog
             $action = $this->resolveAction($request->path());
             $data = collect($request->all())->except(self::SENSITIVE_KEYS)->toArray();
 
-            $experimental = ExperimentalFeatures::enabled();
-            if ($experimental) {
-                if ($action === 'user.batchUpdate' && (!$request->filled('confirmation') || !$response->isSuccessful())) {
-                    return $response;
-                }
-                unset($data['confirmation']);
-                $data = AuditLogRedactor::redact($data);
-                if (str_starts_with($action, 'vps.')) {
-                    // Notes and supplier links are free text. Keep only the asset reference.
-                    $data = array_intersect_key($data, array_flip(['id', 'name', 'provider', 'status', 'USD', 'JPY']));
-                }
+            if ($action === 'user.batchUpdate' && (!$request->filled('confirmation') || !$response->isSuccessful())) {
+                return $response;
+            }
+            unset($data['confirmation']);
+            $data = AuditLogRedactor::redact($data);
+            if (str_starts_with($action, 'vps.')) {
+                // Notes and supplier links are free text. Keep only the asset reference.
+                $data = array_intersect_key($data, array_flip(['id', 'name', 'provider', 'status', 'USD', 'JPY']));
             }
 
-            $paymentSave = $request->is('*/payment/save');
-            if ($paymentSave) {
+            if ($request->is('*/payment/save')) {
                 unset($data['config']);
             }
 
@@ -50,7 +45,7 @@ class RequestLog
                 'admin_id' => $admin->id,
                 'action' => $action,
                 'method' => $request->method(),
-                'uri' => ($paymentSave || $experimental) ? $request->getPathInfo() : $request->getRequestUri(),
+                'uri' => $request->getPathInfo(),
                 'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
                 'ip' => $request->getClientIp(),
                 'created_at' => time(),

@@ -152,8 +152,8 @@ JS
 
 require_once __DIR__ . '/patch-admin-certificate-pin.php';
 $source = patchCertificatePinForm($source);
-require_once __DIR__ . '/patch-admin-experimental.php';
-$source = patchExperimentalFeatures($source);
+require_once __DIR__ . '/patch-admin-operations.php';
+$source = patchAdminOperations($source);
 
 // Ship the custom element and its scoped CSS with the same two assets as
 // the legacy shell. A proxy or separate asset host cannot drop just the pages.
@@ -174,13 +174,13 @@ function writeAdminAsset(string $file, string $content): void
 }
 
 $public = dirname(__DIR__) . '/public';
-$operations = adminAsset($public . '/js/admin-experimental.js');
+$operations = adminAsset($public . '/js/admin-operations.js');
 $source = "try {\n" . $operations . "\n} catch (error) { console.error('Xboard admin operations', error); }\n" . $source;
 $baseCss = $manifest['index.html']['css'][0] ?? '';
 if (str_starts_with($baseCss, 'assets/index-mc1-')) {
     $baseCss = 'assets/index-DiYa-_z_.css';
 }
-$css = adminAsset($root . '/' . $baseCss) . "\n" . adminAsset($public . '/css/admin-experimental.css');
+$css = adminAsset($root . '/' . $baseCss) . "\n" . adminAsset($public . '/css/admin-operations.css');
 $name = 'assets/index-mc1-' . substr(hash('sha256', $source), 0, 12) . '.js';
 $style = 'assets/index-mc1-' . substr(hash('sha256', $css), 0, 12) . '.css';
 writeAdminAsset($root . '/' . $name, $source);

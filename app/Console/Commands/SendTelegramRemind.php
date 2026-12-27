@@ -16,10 +16,6 @@ class SendTelegramRemind extends Command
 
     public function handle(TelegramRemindService $service): int
     {
-        if (!\App\Support\ExperimentalFeatures::enabled()) {
-            $this->warn('实验性功能未开启，跳过');
-            return self::SUCCESS;
-        }
         if (!(int) admin_setting('telegram_bot_enable', 0) || blank(admin_setting('telegram_bot_token'))) {
             $this->warn('Telegram 机器人未启用，跳过');
             return 0;

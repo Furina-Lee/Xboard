@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
-use App\Support\ExperimentalFeatures;
 use App\Support\SecretFields;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ConfigSave;
@@ -82,12 +81,10 @@ class ConfigController extends Controller
     {
         $key = $request->input('key');
         $configMappings = $this->getConfigMappings();
-        if ($configMappings['site']['experimental_features']) {
-            foreach ($configMappings as $section => $values) {
-                foreach (SecretFields::SETTINGS as $field) {
-                    if (filled($values[$field] ?? null)) {
-                        $configMappings[$section][$field] = SecretFields::MASK;
-                    }
+        foreach ($configMappings as $section => $values) {
+            foreach (SecretFields::SETTINGS as $field) {
+                if (filled($values[$field] ?? null)) {
+                    $configMappings[$section][$field] = SecretFields::MASK;
                 }
             }
         }
@@ -122,7 +119,6 @@ class ConfigController extends Controller
                 'commission_distribution_l3' => admin_setting('commission_distribution_l3')
             ],
             'site' => [
-                'experimental_features' => ExperimentalFeatures::enabled(),
                 'logo' => admin_setting('logo'),
                 'force_https' => (int) admin_setting('force_https', 0),
                 'stop_register' => (int) admin_setting('stop_register', 0),
@@ -252,13 +248,9 @@ class ConfigController extends Controller
             'subscribe_template_loon' => 'loon',
         ];
 
-        $experimental = ExperimentalFeatures::enabled();
         foreach ($data as $k => $v) {
-            if (in_array($k, SecretFields::SETTINGS, true) && ($v === SecretFields::MASK || ($experimental && blank($v)))) {
+            if (in_array($k, SecretFields::SETTINGS, true) && ($v === SecretFields::MASK || blank($v))) {
                 continue;
-            }
-            if ($k === 'experimental_features') {
-                $v = (int) $v;
             }
             if (isset($templateKeys[$k])) {
                 SubscribeTemplate::setContent($templateKeys[$k], $v);

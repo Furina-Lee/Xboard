@@ -198,7 +198,6 @@ function serverTrend() {
 }
 
 const alertsMock = [
-  { key: 'server_offline', level: 'danger', title: '1 个节点掉线', detail: '启用中的主节点超过 10 分钟没有心跳。', count: 1, link: '/server-trend', items: ['新加坡 03（2 小时前掉线）'] },
   { key: 'server_traffic', level: 'warning', title: '1 个节点流量将用完', detail: '已用流量达到节点流量上限的 90%，用完后节点会被停用。', count: 1, link: '/server-trend', items: ['香港 01 · IPLC 已用 94%'] },
   { key: 'mail_failed', level: 'warning', title: '近 24 小时 3 封邮件发送失败', detail: '共发送 128 封。验证码邮件失败会直接导致用户无法注册。', count: 3, link: '/mail-log', items: [] },
   { key: 'ticket_waiting', level: 'warning', title: '2 个工单超过 24 小时未回复', detail: '', count: 2, link: '/tickets', items: [] },
@@ -986,6 +985,7 @@ test('系统配置：只提交改动字段，敏感字段不改不提交，0/1 �
   await login(page);
   await page.goto('/assets/admin-next/#/settings/site');
   await page.locator('label:has-text("站点名称") input').fill('星屿加速');
+  await expect(page.getByText('实验性功能')).toHaveCount(0);
   await page.locator('.setting-switch').filter({ hasText: '停止新用户注册' }).locator('label.switch').click();
   await expect(page.getByText('有 2 项修改尚未保存')).toBeVisible();
   await page.getByRole('button', { name: '保存', exact: true }).click();
@@ -1200,10 +1200,11 @@ test('节点趋势、告警中心与仪表盘告警横幅 @mobile', async ({ pag
   const errors = collectErrors(page);
   await mockApi(page);
   await login(page);
-  await expect(page.getByText('4 项需要处理')).toBeVisible();
-  await page.getByText('4 项需要处理').click();
+  await expect(page.getByText('3 项需要处理')).toBeVisible();
+  await page.getByText('3 项需要处理').click();
   await expect(page.getByRole('heading', { name: '告警中心' })).toBeVisible();
-  await expect(page.getByText('新加坡 03（2 小时前掉线）')).toBeVisible();
+  await expect(page.getByText('香港 01 · IPLC 已用 94%')).toBeVisible();
+  await expect(page.getByText(/节点掉线|节点离线/)).toHaveCount(0);
   await page.getByRole('button', { name: /去处理/ }).first().click();
 
   await expect(page.getByRole('heading', { name: '节点趋势' })).toBeVisible();

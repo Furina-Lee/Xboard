@@ -26,7 +26,6 @@ class VpsAssetTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        admin_setting(['experimental_features' => 1]);
         Cache::flush();
         Cache::put(CacheKey::get('SCHEDULE_LAST_CHECK_AT', null), time());
     }

@@ -73,7 +73,6 @@ class CouponAlternativesTest extends TestCase
         $current = $this->makePlan('当前', [Plan::PERIOD_MONTHLY => 30]);
         $target = $this->makePlan('目标', [Plan::PERIOD_MONTHLY => 50]);
         $coupon = $this->makeCoupon(['name' => '夏日 7 折', 'type' => 2, 'value' => 30, 'limit_plan_ids' => [(string) $target->id]]);
-        admin_setting(['experimental_features' => 1]);
         Sanctum::actingAs($this->makeUser());
 
         $this->postJson('/api/v1/user/coupon/check', ['code' => $coupon->code, 'plan_id' => $current->id, 'period' => 'month_price'])

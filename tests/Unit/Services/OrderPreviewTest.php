@@ -93,7 +93,7 @@ class OrderPreviewTest extends TestCase
             ->assertStatus(403);
     }
 
-    public function test_api_preview_is_optional_and_does_not_change_settlement_or_ledger(): void
+    public function test_api_preview_is_always_available_and_does_not_change_settlement_or_ledger(): void
     {
         $before = $this->makePlan(10, 80);
         $plan = $this->makePlan(20, 100);
@@ -108,9 +108,6 @@ class OrderPreviewTest extends TestCase
         $url='/api/v1/user/order/';
         $this->getJson('/api/v1/user/comm/config')->assertOk()->assertJsonPath('data.order_preview_enabled', true);
         admin_setting(['experimental_features' => 0]);
-        $this->getJson('/api/v1/user/comm/config')->assertOk()->assertJsonPath('data.order_preview_enabled', false);
-        $this->postJson($url.'preview',$request)->assertNotFound();
-        admin_setting(['experimental_features'=>1]);
         $this->getJson('/api/v1/user/comm/config')->assertOk()->assertJsonPath('data.order_preview_enabled', true);
         $preview = $this->postJson($url.'preview',$request)->assertOk()->assertJsonPath('data.original_amount',10000)
             ->assertJsonPath('data.vip_amount',500)->assertJsonPath('data.surplus_amount',4249)->assertJsonPath('data.payable_amount',3250);
@@ -119,7 +116,6 @@ class OrderPreviewTest extends TestCase
         $this->postJson($url.'save',$request+['expected_amount'=>3251])->assertStatus(400);
         $this->assertSame(1, $coupon->fresh()->limit_use);
         $this->assertSame(1000, $user->fresh()->balance);
-        admin_setting(['experimental_features'=>0]);
         $this->postJson($url.'save',$request+['expected_amount'=>$preview->json('data.payable_amount')])->assertOk();
         $new = Order::latest('id')->firstOrFail();
         $this->assertSame(3250, $new->total_amount);
@@ -130,7 +126,7 @@ class OrderPreviewTest extends TestCase
         $this->assertSame(3, $old->fresh()->status);
     }
 
-    public function test_active_downgrade_cannot_be_submitted_with_experiments_off(): void
+    public function test_active_downgrade_cannot_be_submitted(): void
     {
         $before = $this->makePlan(100, 20);
         $smaller = $this->makePlan(50, 50);
@@ -141,7 +137,7 @@ class OrderPreviewTest extends TestCase
         $this->assertSame(100, $user->fresh()->balance);
     }
 
-    public function test_existing_renewal_and_reset_continue_with_the_switch_off(): void
+    public function test_existing_renewal_and_reset_continue_to_work(): void
     {
         $plan = $this->makePlan(100, 20);
         $plan->update(['prices' => [Plan::PERIOD_MONTHLY => 20, Plan::PERIOD_RESET_TRAFFIC => 2.5], 'capacity_limit' => 1]);

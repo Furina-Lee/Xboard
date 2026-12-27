@@ -12,7 +12,7 @@ final class ServerMonitor
 
     /**
      * HTTP and WebSocket both feed Server::last_check_at. Persist observations only
-     * during the scheduled check, never in the node request or traffic transaction.
+     * during periodic sampling, never in the node request or traffic transaction.
      */
     public static function snapshot(): Collection
     {
@@ -30,7 +30,6 @@ final class ServerMonitor
                 'last' => $last ?: null,
                 'online' => $last && $now - $last <= self::TIMEOUT,
                 'users' => (int) $s->online,
-                'alerted' => $stored->alerted_at ?? null,
             ];
         }
 

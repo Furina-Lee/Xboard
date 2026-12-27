@@ -1,6 +1,5 @@
 <!DOCTYPE html>
 @php
-    $experimentalFeatures = \App\Support\ExperimentalFeatures::enabled();
     $adminThemes = app(\App\Services\AdminThemeService::class);
     $selectedAdminTheme = $adminThemes->selected();
     $builtinAdminThemes = $adminThemes->builtin();
@@ -17,7 +16,6 @@
   <script>
     window.settings = {
       base_url: "/",
-      experimental_features: @json($experimentalFeatures),
       title: "{{ $title }}",
       version: "{{ $version }}",
       logo: "{{ $logo }}",

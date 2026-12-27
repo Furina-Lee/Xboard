@@ -13,6 +13,6 @@ class AlertController extends Controller
 {
     public function fetch(AlertService $service)
     {
-        return $this->success(Cache::remember('ADMIN_ALERTS:' . intdiv(time(), 60), 60, fn () => $service->all()));
+        return $this->success(Cache::remember('ADMIN_ALERTS:v2:' . intdiv(time(), 60), 60, fn () => $service->all()));
     }
 }

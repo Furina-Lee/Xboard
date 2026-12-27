@@ -6,7 +6,6 @@ use App\Http\Controllers\V2\Admin\AnalyticsController;
 use App\Http\Controllers\V2\Admin\RiskController;
 use App\Http\Controllers\V2\Admin\ServerTrendController;
 use App\Http\Controllers\V2\Admin\VpsAssetController;
-use App\Http\Middleware\RequireExperimentalFeatures;
 use App\Http\Controllers\V2\Admin\AdminThemeController;
 use App\Http\Controllers\V2\Admin\ConfigController;
 use App\Http\Controllers\V2\Admin\MailTemplateController;
@@ -42,28 +41,26 @@ class AdminRoute
             $router->post('/admin-theme/select', [AdminThemeController::class, 'select']);
             $router->post('/admin-theme/upload', [AdminThemeController::class, 'upload']);
 
-            // Keep route caching independent of the current site setting.
-            $router->group(['middleware' => [RequireExperimentalFeatures::class]], function ($router) {
-                $router->get('/user/timeline', [UserOperationsController::class, 'timeline']);
-                $router->post('/user/batchUpdate', [UserOperationsController::class, 'batchUpdate']);
-                $router->get('/user/operations', [UserOperationsController::class, 'operations']);
-                $router->post('/user/reminders', [UserOperationsController::class, 'reminders']);
-                $router->get('/analytics/overview', [AnalyticsController::class, 'overview']);
-                $router->get('/analytics/monthly', [AnalyticsController::class, 'monthly']);
-                $router->get('/analytics/funnel', [AnalyticsController::class, 'funnel']);
-                $router->get('/analytics/churn', [AnalyticsController::class, 'churn']);
-                $router->get('/analytics/retention', [AnalyticsController::class, 'retention']);
-                $router->get('/risk/shared', [RiskController::class, 'shared']);
-                $router->get('/risk/traffic', [RiskController::class, 'traffic']);
-                $router->get('/risk/invite', [RiskController::class, 'invite']);
-                $router->get('/risk/register-ip', [RiskController::class, 'registerIp']);
-                $router->get('/server/trend/overview', [ServerTrendController::class, 'overview']);
-                $router->get('/alert/fetch', [AlertController::class, 'fetch']);
-                $router->get('/vps/fetch', [VpsAssetController::class, 'fetch']);
-                $router->post('/vps/save', [VpsAssetController::class, 'save']);
-                $router->post('/vps/drop', [VpsAssetController::class, 'drop']);
-                $router->post('/vps/rates', [VpsAssetController::class, 'rates']);
-            });
+            // Operations, analytics and monitoring use the same admin and audit middleware.
+            $router->get('/user/timeline', [UserOperationsController::class, 'timeline']);
+            $router->post('/user/batchUpdate', [UserOperationsController::class, 'batchUpdate']);
+            $router->get('/user/operations', [UserOperationsController::class, 'operations']);
+            $router->post('/user/reminders', [UserOperationsController::class, 'reminders']);
+            $router->get('/analytics/overview', [AnalyticsController::class, 'overview']);
+            $router->get('/analytics/monthly', [AnalyticsController::class, 'monthly']);
+            $router->get('/analytics/funnel', [AnalyticsController::class, 'funnel']);
+            $router->get('/analytics/churn', [AnalyticsController::class, 'churn']);
+            $router->get('/analytics/retention', [AnalyticsController::class, 'retention']);
+            $router->get('/risk/shared', [RiskController::class, 'shared']);
+            $router->get('/risk/traffic', [RiskController::class, 'traffic']);
+            $router->get('/risk/invite', [RiskController::class, 'invite']);
+            $router->get('/risk/register-ip', [RiskController::class, 'registerIp']);
+            $router->get('/server/trend/overview', [ServerTrendController::class, 'overview']);
+            $router->get('/alert/fetch', [AlertController::class, 'fetch']);
+            $router->get('/vps/fetch', [VpsAssetController::class, 'fetch']);
+            $router->post('/vps/save', [VpsAssetController::class, 'save']);
+            $router->post('/vps/drop', [VpsAssetController::class, 'drop']);
+            $router->post('/vps/rates', [VpsAssetController::class, 'rates']);
 
             // Config
             $router->group([

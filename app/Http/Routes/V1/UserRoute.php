@@ -37,8 +37,7 @@ class UserRoute
             $router->get('/getActiveSession', [UserController::class, 'getActiveSession']);
             $router->post('/removeActiveSession', [UserController::class, 'removeActiveSession']);
             // Order
-            $router->post('/order/preview', [OrderController::class, 'preview'])
-                ->middleware(\App\Http\Middleware\RequireExperimentalFeatures::class);
+            $router->post('/order/preview', [OrderController::class, 'preview']);
             $router->post('/order/save', [OrderController::class, 'save']);
             $router->post('/order/checkout', [OrderController::class, 'checkout']);
             $router->get('/order/check', [OrderController::class, 'check']);

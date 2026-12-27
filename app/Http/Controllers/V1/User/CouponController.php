@@ -23,9 +23,6 @@ class CouponController extends Controller
             $couponService->check();
         } catch (ApiException $e) {
             // 券本身有效、只是不适用于当前套餐/周期：把能用的套餐和周期一起返回，前台引导用户换过去
-            if (!\App\Support\ExperimentalFeatures::enabled()) {
-                throw $e;
-            }
             $alternatives = $couponService->usableAlternatives();
             if ($alternatives === null) {
                 throw $e;

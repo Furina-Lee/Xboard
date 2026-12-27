@@ -4,7 +4,6 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Plugin;
-use App\Support\ExperimentalFeatures;
 use App\Support\SecretFields;
 use App\Services\Plugin\PluginManager;
 use App\Services\Plugin\PluginConfigService;
@@ -64,7 +63,6 @@ class PluginController extends Controller
 
         $plugins = [];
         $seenCodes = [];
-        $experimental = ExperimentalFeatures::enabled();
 
         foreach ($this->pluginManager->getPluginPaths() as $pluginPath) {
             if (!File::exists($pluginPath)) {
@@ -94,7 +92,7 @@ class PluginController extends Controller
 
                 $installed = isset($installedPlugins[$code]);
                 $pluginConfig = $installed ? $this->configService->getConfig($code) : ($config['config'] ?? []);
-                if (!$installed && $experimental && is_array($pluginConfig)) {
+                if (!$installed && is_array($pluginConfig)) {
                     $defaults = SecretFields::formValues([], $pluginConfig);
                     foreach ($pluginConfig as $key => $field) {
                         if (isset($field['default'])) {

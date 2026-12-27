@@ -26,18 +26,24 @@ class UserBatchAndRiskTest extends TestCase
         return dirname(route('admin-theme.index', [], false));
     }
 
-    public function test_routes_are_admin_only_and_require_the_site_setting(): void
+    public function test_routes_are_admin_only_even_with_a_disabled_legacy_setting(): void
     {
         admin_setting(['experimental_features' => 0]);
         $base = $this->login();
-        foreach (['user/operations','user/timeline','analytics/overview','analytics/monthly','analytics/funnel',
-                  'analytics/retention','analytics/churn','risk/shared','risk/traffic','risk/invite','risk/register-ip'] as $path) {
-            $this->getJson("$base/$path")->assertNotFound();
+        $id = $this->user()->id;
+        \Illuminate\Support\Facades\Redis::shouldReceive('hgetall')->atLeast()->once()->andReturn([]);
+        $today = date('Y-m-d');
+        $period = "?start_date=$today&end_date=$today";
+        foreach ([
+            'user/operations', "user/timeline?id=$id", "analytics/overview$period",
+            'analytics/monthly?year=' . date('Y'), "analytics/funnel$period", 'analytics/retention',
+            'analytics/churn', 'risk/shared', 'risk/traffic', 'risk/invite', 'risk/register-ip',
+        ] as $path) {
+            $this->getJson("$base/$path")->assertOk();
         }
-        foreach (['user/batchUpdate','user/reminders'] as $path) {
-            $this->postJson("$base/$path")->assertNotFound();
+        foreach (['user/batchUpdate', 'user/reminders'] as $path) {
+            $this->postJson("$base/$path")->assertUnprocessable();
         }
-        admin_setting(['experimental_features' => 1]);
         $this->actingAs($this->user(), 'sanctum');
         $this->getJson("$base/user/operations")->assertForbidden();
         $this->postJson("$base/user/batchUpdate")->assertForbidden();
@@ -46,7 +52,6 @@ class UserBatchAndRiskTest extends TestCase
     public function test_batch_binds_scope_and_amount_to_an_idempotent_confirmation(): void
     {
         $base = $this->login();
-        admin_setting(['experimental_features' => 1]);
         $u = $this->user(['banned' => 1, 'expired_at' => time() + 600, 'group_id' => 6]);
         $other = $this->user();
         $admin = $this->user(['is_admin' => 1]);
@@ -90,7 +95,7 @@ class UserBatchAndRiskTest extends TestCase
         $now = time();
         $ips = ['1:10.1.1.1'=>$now,'2:10.1.1.1'=>$now,'2:10.1.1.2'=>$now,
             '3:2001:db8::1'=>$now,'4:2001:db8:0:0::2'=>$now,'1:172.16.1.1'=>$now-800];
-        \Illuminate\Support\Facades\Redis::shouldReceive('hgetall')->twice()->andReturn($ips);
+        \Illuminate\Support\Facades\Redis::shouldReceive('hgetall')->once()->andReturn($ips);
         $peak = null;
         \Illuminate\Support\Facades\Redis::shouldReceive('eval')->once()->andReturnUsing(
             function ($script, $keys, $key, $id, $count, $json) use (&$peak) {
@@ -98,9 +103,6 @@ class UserBatchAndRiskTest extends TestCase
                 throw new \RuntimeException('optional cache failed');
             }
         );
-        $state->notifyUpdate($u->id);
-        $this->assertNull($peak);
-        admin_setting(['experimental_features' => 1]);
         $state->notifyUpdate($u->id);
         $this->assertSame(['n','at','subnets'], array_keys($peak));
         $this->assertSame(2, $peak['subnets']);
@@ -111,7 +113,6 @@ class UserBatchAndRiskTest extends TestCase
     public function test_filtered_preview_treats_wildcards_as_literal_characters(): void
     {
         $base = $this->login();
-        admin_setting(['experimental_features' => 1]);
         $this->user(['email' => 'lucy_1@example.com']);
         $this->user(['email' => 'lucyx1@example.com']);
         foreach (['%' => 0, '_' => 1, 'lucy' => 2] as $q => $matched) {
@@ -124,7 +125,6 @@ class UserBatchAndRiskTest extends TestCase
     public function test_timeline_is_scoped_and_excludes_mail_contents_and_credentials(): void
     {
         $base = $this->login();
-        admin_setting(['experimental_features' => 1]);
         $user = $this->user();
         $other = $this->user();
         foreach ([$user,$other] as $u) {
@@ -141,7 +141,6 @@ class UserBatchAndRiskTest extends TestCase
     public function test_analytics_endpoints_handle_paid_and_expired_users(): void
     {
         $base = $this->login();
-        admin_setting(['experimental_features'=>1]);
         $u=$this->user(['plan_id'=>1, 'expired_at'=>time()-3600]);
         Order::create(['user_id'=>$u->id,'type'=>1,'plan_id'=>1,'period'=>'monthly','trade_no'=>'sample','total_amount'=>500,'status'=>3]);
         $today=date('Y-m-d');

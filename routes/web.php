@@ -71,9 +71,7 @@ Route::get('/', function (Request $request) {
 
 $adminPath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
 $renderAdmin = function (Request $request) use ($adminPath) {
-    // Decide at request time so a cached route table follows the site switch.
-    $next = $request->routeIs('admin.next')
-        || (!$request->boolean('legacy') && \App\Support\ExperimentalFeatures::enabled());
+    $next = $request->routeIs('admin.next') || !$request->boolean('legacy');
     $settings = [
         'title' => admin_setting('app_name', 'XBoard'),
         'version' => app(UpdateService::class)->getCurrentVersion(),
@@ -93,8 +91,7 @@ $renderAdmin = function (Request $request) use ($adminPath) {
 };
 
 Route::get('/' . $adminPath, $renderAdmin)->name('admin.entry');
-Route::get('/' . $adminPath . '/next', $renderAdmin)
-    ->middleware(\App\Http\Middleware\RequireExperimentalFeatures::class)->name('admin.next');
+Route::get('/' . $adminPath . '/next', $renderAdmin)->name('admin.next');
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')

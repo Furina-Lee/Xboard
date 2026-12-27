@@ -33,7 +33,7 @@ class BuiltinUserThemesTest extends TestCase
                 ->assertJsonPath('data.themes.AchenBuiltin.is_system', true)
                 ->assertJsonPath('data.themes.AchenBuiltin.can_delete', false);
             $this->get('/')->assertOk()->assertSee('user_theme: "Mira"', false)
-                ->assertSee('experimental_features: true', false)->assertSee('id="theme-startup"', false);
+                ->assertDontSee('experimental_features', false)->assertSee('id="theme-startup"', false);
 
             admin_setting(['frontend_theme' => 'Xboard', 'theme_xboard' => ['theme_color' => 'purple']]);
             $this->postJson("$url/config/save", ['frontend_theme' => 'AchenBuiltin'])->assertOk();
@@ -44,14 +44,14 @@ class BuiltinUserThemesTest extends TestCase
             $this->assertSame('AchenBuiltin', admin_setting('current_theme'));
             $this->getJson("$url/theme/getThemes")->assertJsonPath('data.active', 'AchenBuiltin');
             $this->get('/')->assertOk()->assertSee('user_theme: "Achen"', false)
-                ->assertSee('experimental_features: false', false)->assertSee('color: "green"', false);
+                ->assertDontSee('experimental_features', false)->assertSee('color: "green"', false);
 
             $this->postJson("$url/config/save", ['frontend_theme' => 'Xboard'])->assertOk();
             $this->assertSame('Xboard', admin_setting('current_theme'));
             $this->get('/')->assertOk()->assertSee('user_theme: "Mira"', false)
-                ->assertSee('experimental_features: true', false)->assertSee('color: "purple"', false);
+                ->assertDontSee('experimental_features', false)->assertSee('color: "purple"', false);
             admin_setting(['experimental_features' => 0]);
-            $this->get('/')->assertOk()->assertSee('experimental_features: false', false);
+            $this->get('/')->assertOk()->assertSee('user_theme: "Mira"', false)->assertDontSee('experimental_features', false);
 
             admin_setting(['frontend_theme' => 'TemporarilyUnavailable']);
             $this->get('/')->assertOk()->assertSee('user_theme: "Mira"', false);

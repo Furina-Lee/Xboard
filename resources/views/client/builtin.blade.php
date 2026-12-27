@@ -35,7 +35,6 @@
   window.routerBase = "/";
   window.settings = {
     user_theme: @json($userTheme),
-    experimental_features: @json(!$classic && \App\Support\ExperimentalFeatures::enabled()),
     title: @json($title ?? ''),
     description: @json($description ?? ''),
     assets_path: @json($assetPath),
@@ -76,7 +75,7 @@
     }, { once: true });
   })();
 </script>
-<script type="module" src="{{ $assetPath }}/app.js?v=2-{{ $userTheme }}-{{ $version }}" onerror="window.dispatchEvent(new Event('theme:failed'))"></script>
+<script type="module" src="{{ $assetPath }}/app.js?v=3-{{ $userTheme }}-{{ $version }}" onerror="window.dispatchEvent(new Event('theme:failed'))"></script>
 {!! $theme_config['custom_html'] ?? '' !!}
 </body>
 </html>
