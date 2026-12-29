@@ -219,9 +219,11 @@ export default function PluginsPage() {
                   onClick: () => act(p, 'delete', { title: `删除插件「${p.name}」？`, description: '会从服务器上删除插件文件，无法恢复。', confirmText: '删除', danger: true }) },
               ].filter((m) => !m.hidden);
               return (
-                <li key={p.code} className={p.is_installed ? '' : 'is-muted'}>
+                <li key={p.code} className={p.is_installed ? '' : 'is-muted'} data-plugin-code={p.code} data-plugin-name={p.name}>
                   <span className={`plugin-icon plugin-${p.type}`}>{p.type === 'payment' ? '¥' : <Plug size={18} />}</span>
                   <div className="plugin-main">
+                    {/* Some installed plugins locate their native entry by querying an exact <code> node. */}
+                    <code hidden>{p.code}</code>
                     <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                       <b>{p.name}</b>
                       <span className="code-chip">v{p.version}</span>

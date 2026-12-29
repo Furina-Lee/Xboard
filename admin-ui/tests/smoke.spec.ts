@@ -215,11 +215,17 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
     body: `(() => {
       const script = document.getElementById('subscription-lifecycle-admin-script');
       if (!script) return;
+      const CODE = 'subscription_lifecycle';
+      const NAME = '订阅生命周期与拉取记录';
       const augment = () => {
-        const card = [...document.querySelectorAll('.plugin-list > li')].find((item) => item.textContent.includes('subscription_lifecycle'));
-        if (!card || card.querySelector('[data-subscription-lifecycle="entry"]')) return;
-        const config = [...card.querySelectorAll('button')].find((button) => button.textContent.trim() === '配置');
+        const candidate = [...document.querySelectorAll('code,span,p,h1,h2,h3,div')]
+          .find((node) => (node.textContent || '').trim() === CODE || (node.textContent || '').trim() === NAME);
+        let card = candidate;
+        while (card && !((card.textContent || '').includes(CODE) || (card.textContent || '').includes(NAME))) card = card.parentElement;
+        const config = card && [...card.querySelectorAll('button,[role="button"]')]
+          .find((button) => /^(配置|Configure|Config|Settings)$/i.test((button.textContent || '').trim()));
         if (!config) return;
+        if (!card || card.querySelector('[data-subscription-lifecycle="entry"]')) return;
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.subscriptionLifecycle = 'entry';
