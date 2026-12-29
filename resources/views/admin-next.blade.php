@@ -22,12 +22,15 @@
     $manifestPath = public_path('assets/admin-next/manifest.json');
     $manifest = file_exists($manifestPath) ? json_decode(file_get_contents($manifestPath), true) : null;
     $entry = is_array($manifest) ? ($manifest['src/main.tsx'] ?? null) : null;
+    $assetVersion = !empty($entry['file']) && file_exists(public_path('assets/admin-next/' . $entry['file']))
+      ? (string) filemtime(public_path('assets/admin-next/' . $entry['file']))
+      : null;
   @endphp
   @if(!empty($entry['file']))
     @foreach(($entry['css'] ?? []) as $css)
-      <link rel="stylesheet" href="/assets/admin-next/{{ $css }}" />
+      <link rel="stylesheet" href="/assets/admin-next/{{ $css }}{{ $assetVersion ? '?v=' . $assetVersion : '' }}" />
     @endforeach
-    <script type="module" src="/assets/admin-next/{{ $entry['file'] }}"></script>
+    <script type="module" src="/assets/admin-next/{{ $entry['file'] }}{{ $assetVersion ? '?v=' . $assetVersion : '' }}"></script>
   @endif
 </head>
 
