@@ -104,6 +104,35 @@ export default function PluginsPage() {
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    for (const plugin of plugins) {
+      const assets = plugin.admin_assets;
+      if (!plugin.is_installed || !plugin.is_enabled || !assets?.script) continue;
+
+      const scriptId = assets.script_id || `xboard-plugin-${plugin.code}-admin-script`;
+      if (document.getElementById(scriptId)) continue;
+
+      const styleLoaded = [...document.querySelectorAll<HTMLLinkElement>('link[data-xboard-plugin-style]')]
+        .some((link) => link.dataset.xboardPluginStyle === plugin.code);
+      if (assets.style && !styleLoaded) {
+        const style = document.createElement('link');
+        style.rel = 'stylesheet';
+        style.href = assets.style;
+        style.dataset.xboardPluginStyle = plugin.code;
+        document.head.append(style);
+      }
+
+      const script = document.createElement('script');
+      script.id = scriptId;
+      script.src = assets.script;
+      script.defer = true;
+      script.dataset.xboardPlugin = plugin.code;
+      if (assets.api_base) script.dataset.apiBase = assets.api_base;
+      if (assets.style) script.dataset.styleUrl = assets.style;
+      document.head.append(script);
+    }
+  }, [plugins]);
+
   const rows = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return plugins.filter((p) => {

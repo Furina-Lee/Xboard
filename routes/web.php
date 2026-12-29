@@ -93,6 +93,13 @@ $renderAdmin = function (Request $request) use ($adminPath) {
 Route::get('/' . $adminPath, $renderAdmin)->name('admin.entry');
 Route::get('/' . $adminPath . '/next', $renderAdmin)->name('admin.next');
 
+// Browser-side plugin admin panels cannot attach the Sanctum bearer header to
+// a script tag. The secure-path asset route therefore serves only the two
+// fixed UI files after checking that the plugin is enabled.
+Route::get('/' . $adminPath . '/plugin-assets/{code}/{asset}', [\App\Http\Controllers\V2\Admin\PluginController::class, 'asset'])
+    ->where('code', '[A-Za-z0-9_-]+')
+    ->where('asset', 'admin\\.(?:js|css)');
+
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')
     ->name('client.subscribe');

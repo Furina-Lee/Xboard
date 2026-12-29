@@ -98,6 +98,42 @@ class PluginConfigService
     }
 
     /**
+     * Discover the conventional browser-side admin entry used by plugins that
+     * add their own management button to the plugin card. The frontend loads
+     * this only for installed and enabled plugins.
+     *
+     * @return array{script:string,style:?string,script_id:string,api_base:string}|null
+     */
+    public function getAdminAssets(string $pluginCode): ?array
+    {
+        $pluginPath = $this->pluginManager->getPluginPath($pluginCode);
+        $scriptFile = $pluginPath . '/resources/assets/admin.js';
+        if (!File::isFile($scriptFile)) {
+            return null;
+        }
+
+        $securePath = trim((string) admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', (string) config('app.key')))
+        ), '/');
+        $secureSegments = implode('/', array_map('rawurlencode', explode('/', $securePath)));
+        $assetBase = '/' . $secureSegments . '/plugin-assets/' . rawurlencode($pluginCode);
+        $styleFile = $pluginPath . '/resources/assets/admin.css';
+        $source = File::get($scriptFile);
+        $scriptId = 'xboard-plugin-' . $pluginCode . '-admin-script';
+        if (preg_match('/document\s*\.\s*getElementById\s*\(\s*[\'\"]([^\'\"]+)[\'\"]\s*\)/', $source, $matches)) {
+            $scriptId = $matches[1];
+        }
+
+        return [
+            'script' => $assetBase . '/admin.js',
+            'style' => File::isFile($styleFile) ? $assetBase . '/admin.css' : null,
+            'script_id' => $scriptId,
+            'api_base' => '/api/v2/' . $secureSegments . '/plugin/' . rawurlencode($pluginCode),
+        ];
+    }
+
+    /**
      * 更新插件配置
      *
      * @param string $pluginCode

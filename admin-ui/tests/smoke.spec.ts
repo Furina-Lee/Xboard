@@ -209,6 +209,37 @@ interface Captured { path: string; body: any }
 async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: string; query: Record<string, string> }> }> {
   const captured = [] as unknown as Captured[] & { gets: Array<{ path: string; query: Record<string, string> }> };
   captured.gets = [];
+  await page.route('**/admin/plugin-assets/subscription_lifecycle/admin.js', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/javascript',
+    body: `(() => {
+      const script = document.getElementById('subscription-lifecycle-admin-script');
+      if (!script) return;
+      const augment = () => {
+        const card = [...document.querySelectorAll('.plugin-list > li')].find((item) => item.textContent.includes('subscription_lifecycle'));
+        if (!card || card.querySelector('[data-subscription-lifecycle="entry"]')) return;
+        const config = [...card.querySelectorAll('button')].find((button) => button.textContent.trim() === '配置');
+        if (!config) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.subscriptionLifecycle = 'entry';
+        button.className = 'sl-native-entry';
+        button.textContent = '管理';
+        button.addEventListener('click', async () => {
+          const response = await fetch(script.dataset.apiBase + '/ping', { headers: { Accept: 'application/json' } });
+          window.__subscriptionLifecycleTestResult = await response.json();
+        });
+        config.parentElement.append(button);
+      };
+      new MutationObserver(augment).observe(document.body, { childList: true, subtree: true });
+      augment();
+    })();`,
+  }));
+  await page.route('**/admin/plugin-assets/subscription_lifecycle/admin.css', (route) => route.fulfill({
+    status: 200,
+    contentType: 'text/css',
+    body: '[data-subscription-lifecycle="entry"] { border: 1px solid currentColor; }',
+  }));
   await page.route('**/api/v2/**', async (route: Route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -379,6 +410,7 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         return json({ data: [
           { code: 'telegram', name: 'Telegram Bot 集成', version: '1.0.1', description: 'Telegram Bot 消息处理', author: 'XBoard Team', type: 'feature', is_installed: true, is_enabled: true, is_protected: true, can_be_deleted: false, config: {}, actions: [{ id: 'test-connection', label: '测试连接', description: '检查当前插件配置', target: '/plugin/telegram/test', method: 'POST', kind: 'request', payload: {} }], readme: '# 说明', need_upgrade: false },
           { code: 'epay', name: 'EPay', version: '1.0.0', description: '易支付', author: 'XBoard', type: 'payment', is_installed: false, is_enabled: false, is_protected: true, can_be_deleted: false, config: {}, readme: '', need_upgrade: false },
+          { code: 'subscription_lifecycle', name: '订阅生命周期与拉取记录', version: '1.7.3', description: '订阅生命周期管理', author: 'Furina Cloud', type: 'feature', is_installed: true, is_enabled: true, is_protected: false, can_be_deleted: true, config: {}, admin_assets: { script: '/admin/plugin-assets/subscription_lifecycle/admin.js', style: '/admin/plugin-assets/subscription_lifecycle/admin.css', script_id: 'subscription-lifecycle-admin-script', api_base: '/api/v2/admin/plugin/subscription_lifecycle' }, readme: '', need_upgrade: false },
         ] });
       case '/plugin/config':
         if (req.method() === 'POST') return json({ message: '配置更新成功' });
@@ -388,6 +420,8 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         }, actions: [{ id: 'test-connection', label: '测试连接', description: '检查当前插件配置', target: '/plugin/telegram/test', method: 'POST', kind: 'request', payload: {} }] });
       case '/plugin/telegram/test':
         return json({ message: '连接正常' });
+      case '/plugin/subscription_lifecycle/ping':
+        return json({ message: '管理入口调用成功' });
       case '/plugin/install':
         return json({ message: '插件安装成功' });
       case '/theme/getThemes':
@@ -1077,6 +1111,20 @@ test('插件、主题、邮件模板：请求格式', async ({ page }) => {
   await page.getByRole('button', { name: '保存' }).click();
   await expect.poll(() => captured.find((c) => c.path === '/mail/template/save')?.body).toEqual({ name: 'verify', subject: 'Xboard - 邮箱验证码', content: '<p>验证码</p>{{code}}' });
 
+  expect(errors).toEqual([]);
+});
+
+test('插件自定义管理资源：新版后台显示入口并保留插件调用链', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/plugins');
+
+  const card = page.locator('.plugin-list > li').filter({ hasText: 'subscription_lifecycle' });
+  const manage = card.getByRole('button', { name: '管理', exact: true });
+  await expect(manage).toBeVisible();
+  await manage.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__subscriptionLifecycleTestResult?.message)).toBe('管理入口调用成功');
   expect(errors).toEqual([]);
 });
 

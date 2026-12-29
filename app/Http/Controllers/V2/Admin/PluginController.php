@@ -126,6 +126,9 @@ class PluginController extends Controller
                     'can_be_deleted' => !$isCore,
                     'config' => $pluginConfig,
                     'actions' => $this->configService->getActions($code),
+                    'admin_assets' => $installed && $installedPlugins[$code]['is_enabled']
+                        ? $this->configService->getAdminAssets($code)
+                        : null,
                     'readme' => $readmeContent,
                     'need_upgrade' => $needUpgrade,
                     'admin_menus' => $config['admin_menus'] ?? null,
@@ -158,6 +161,32 @@ class PluginController extends Controller
                 'message' => '插件安装失败：' . $e->getMessage()
             ], 400);
         }
+    }
+
+    /**
+     * Serve a plugin's fixed browser-side admin assets through the panel's
+     * secure path. These files contain UI code only and never plugin data.
+     */
+    public function asset(Request $request, string $code, string $asset)
+    {
+        abort_unless((bool) preg_match('/^[A-Za-z0-9_-]+$/D', $code), 404);
+        abort_unless(in_array($asset, ['admin.js', 'admin.css'], true), 404);
+        abort_unless(
+            Plugin::query()->where('code', $code)->where('is_enabled', true)->exists(),
+            404
+        );
+
+        $path = $this->pluginManager->getPluginPath($code) . '/resources/assets/' . $asset;
+        abort_unless(File::isFile($path) && File::isReadable($path), 404);
+        $contentType = $asset === 'admin.js'
+            ? 'application/javascript; charset=utf-8'
+            : 'text/css; charset=utf-8';
+
+        return response(File::get($path), 200, [
+            'Content-Type' => $contentType,
+            'Cache-Control' => 'private, no-store, max-age=0',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     /**

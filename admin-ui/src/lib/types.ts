@@ -443,6 +443,7 @@ export interface PluginInfo {
   admin_menus?: unknown;
   admin_crud?: unknown;
   actions?: PluginAction[];
+  admin_assets?: PluginAdminAssets | null;
 }
 
 export interface PluginAction {
@@ -454,6 +455,13 @@ export interface PluginAction {
   kind: 'link' | 'request';
   payload?: Record<string, unknown>;
   confirm?: string;
+}
+
+export interface PluginAdminAssets {
+  script: string;
+  style?: string | null;
+  script_id?: string;
+  api_base?: string;
 }
 
 export interface ThemeConfigField {
