@@ -218,12 +218,21 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
       const CODE = 'subscription_lifecycle';
       const NAME = '订阅生命周期与拉取记录';
       const augment = () => {
-        const candidate = [...document.querySelectorAll('code,span,p,h1,h2,h3,div')]
-          .find((node) => (node.textContent || '').trim() === CODE || (node.textContent || '').trim() === NAME);
-        let card = candidate;
-        while (card && !((card.textContent || '').includes(CODE) || (card.textContent || '').includes(NAME))) card = card.parentElement;
-        const config = card && [...card.querySelectorAll('button,[role="button"]')]
-          .find((button) => /^(配置|Configure|Config|Settings)$/i.test((button.textContent || '').trim()));
+        let card = null;
+        let config = null;
+        const candidates = [...document.querySelectorAll('code,span,p,h1,h2,h3,div')]
+          .filter((node) => (node.textContent || '').trim() === CODE || (node.textContent || '').trim() === NAME);
+        for (const candidate of candidates) {
+          let current = candidate;
+          for (let depth = 0; current && depth < 12; depth++, current = current.parentElement) {
+            const text = current.textContent || '';
+            if (!text.includes(CODE) && !text.includes(NAME)) continue;
+            const found = [...current.querySelectorAll('button,[role="button"]')]
+              .find((button) => /^(配置|Configure|Config|Settings)$/i.test((button.textContent || '').trim()));
+            if (found) { card = current; config = found; break; }
+          }
+          if (config) break;
+        }
         if (!config) return;
         if (!card || card.querySelector('[data-subscription-lifecycle="entry"]')) return;
         const button = document.createElement('button');
