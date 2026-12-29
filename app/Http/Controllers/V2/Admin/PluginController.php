@@ -125,6 +125,7 @@ class PluginController extends Controller
                     'is_protected' => $isCore,
                     'can_be_deleted' => !$isCore,
                     'config' => $pluginConfig,
+                    'actions' => $this->configService->getActions($code),
                     'readme' => $readmeContent,
                     'need_upgrade' => $needUpgrade,
                     'admin_menus' => $config['admin_menus'] ?? null,
@@ -257,7 +258,8 @@ class PluginController extends Controller
         try {
             $config = $this->configService->getConfig($request->input('code'));
             return response()->json([
-                'data' => $config
+                'data' => $config,
+                'actions' => $this->configService->getActions($request->input('code')),
             ]);
         } catch (\Exception $e) {
             return response()->json([

@@ -23,6 +23,7 @@ export type DynamicSchema = Record<string, DynamicFieldDef>;
 export function initialDynamicValues(schema: DynamicSchema): Record<string, any> {
   const out: Record<string, any> = {};
   for (const [k, f] of Object.entries(schema)) {
+    if (['button', 'action', 'actions'].includes(String(f.type).toLowerCase())) continue;
     let v = f.value;
     if ((f.type === 'yaml' || f.type === 'json') && v != null && typeof v !== 'string') {
       try {
@@ -57,6 +58,7 @@ export function DynamicFields({ schema, values, original, onChange }: {
   return (
     <div className="form-grid">
       {Object.entries(schema).map(([key, f]) => {
+        if (['button', 'action', 'actions'].includes(String(f.type).toLowerCase())) return null;
         const label = f.label || f.description || key;
         const hint = f.label ? f.description || undefined : undefined;
         const v = values[key];

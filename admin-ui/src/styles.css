@@ -974,6 +974,12 @@ button.kpi-mini { cursor: pointer; transition: border-color 0.15s, transform 0.1
 .plugin-main b { font-size: 14.5px; }
 .plugin-desc { margin: 0; font-size: 13px; color: var(--text-2); }
 .plugin-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.plugin-config-actions { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.plugin-config-actions-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.plugin-config-actions-head div { display: flex; flex-direction: column; gap: 3px; }
+.plugin-config-actions-head b { font-size: 13px; font-weight: 650; }
+.plugin-config-actions-head span { font-size: 12px; color: var(--text-3); }
+.plugin-config-actions-list { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 /* 邮件模板 */
 .mail-layout { grid-template-columns: 240px minmax(0, 1fr); }

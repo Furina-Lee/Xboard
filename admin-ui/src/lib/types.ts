@@ -442,6 +442,18 @@ export interface PluginInfo {
   need_upgrade: boolean;
   admin_menus?: unknown;
   admin_crud?: unknown;
+  actions?: PluginAction[];
+}
+
+export interface PluginAction {
+  id: string;
+  label: string;
+  description?: string;
+  target: string;
+  method: 'GET' | 'POST';
+  kind: 'link' | 'request';
+  payload?: Record<string, unknown>;
+  confirm?: string;
 }
 
 export interface ThemeConfigField {

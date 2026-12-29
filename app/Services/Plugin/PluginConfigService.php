@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\File;
 
 class PluginConfigService
 {
+    /** Metadata keys accepted for plugin-provided admin actions. */
+    private const ACTION_KEYS = ['actions', 'buttons', 'custom_actions', 'custom_buttons', 'admin_actions', 'admin_buttons'];
+
     protected $pluginManager;
 
     public function __construct()
@@ -30,6 +33,9 @@ class PluginConfigService
         $dbConfig = SecretFields::formValues($this->getDbConfig($pluginCode), $defaultConfig);
         $result = [];
         foreach ($defaultConfig as $key => $item) {
+            if (!is_array($item) || $this->isActionField($item)) {
+                continue;
+            }
             $result[$key] = [
                 'type' => $item['type'],
                 'label' => $item['label'] ?? '',
@@ -41,6 +47,54 @@ class PluginConfigService
         }
 
         return $result;
+    }
+
+    /**
+     * Return plugin-declared admin actions without mixing them into saved values.
+     * The metadata is deliberately reduced to same-origin relative targets so a
+     * plugin cannot make the new panel open an arbitrary external URL.
+     *
+     * @return list<array{id:string,label:string,description:string,target:string,method:string,kind:string,payload:array,confirm:string}>
+     */
+    public function getActions(string $pluginCode): array
+    {
+        $configFile = $this->pluginManager->getPluginPath($pluginCode) . '/config.json';
+        if (!File::exists($configFile)) {
+            return [];
+        }
+        $config = json_decode(File::get($configFile), true);
+        if (!is_array($config)) {
+            return [];
+        }
+
+        $entries = [];
+        foreach (self::ACTION_KEYS as $key) {
+            if (array_key_exists($key, $config)) {
+                $entries = array_merge($entries, $this->actionEntries($config[$key]));
+            }
+        }
+        foreach (($config['config'] ?? []) as $key => $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            foreach (self::ACTION_KEYS as $actionKey) {
+                if (array_key_exists($actionKey, $field)) {
+                    $entries = array_merge($entries, $this->actionEntries($field[$actionKey], (string) $key));
+                }
+            }
+            if ($this->isActionField($field)) {
+                $entries[] = $field + ['id' => (string) $key];
+            }
+        }
+
+        $actions = [];
+        foreach ($entries as $entry) {
+            $action = $this->normalizeAction($entry, count($actions));
+            if ($action !== null) {
+                $actions[] = $action;
+            }
+        }
+        return $actions;
     }
 
     /**
@@ -59,7 +113,7 @@ class PluginConfigService
         $config = SecretFields::restore($config, $this->getDbConfig($pluginCode), true, $defaultConfig);
         $values = [];
         foreach ($config as $key => $value) {
-            if (!isset($defaultConfig[$key])) {
+            if (!isset($defaultConfig[$key]) || !is_array($defaultConfig[$key]) || $this->isActionField($defaultConfig[$key])) {
                 continue;
             }
             $values[$key] = $value;
@@ -89,6 +143,83 @@ class PluginConfigService
 
         $config = json_decode(File::get($configFile), true);
         return $config['config'] ?? [];
+    }
+
+    private function isActionField(array $field): bool
+    {
+        return in_array(strtolower((string) ($field['type'] ?? '')), ['button', 'action', 'actions'], true);
+    }
+
+    /** @return list<array> */
+    private function actionEntries(mixed $value, ?string $fallbackId = null): array
+    {
+        if (is_string($value)) {
+            return [['id' => $fallbackId, 'label' => $value, 'target' => $value]];
+        }
+        if (!is_array($value)) {
+            return [];
+        }
+        $hasActionShape = array_intersect(
+            ['label', 'title', 'name', 'target', 'endpoint', 'path', 'route', 'url', 'href', 'method', 'action'],
+            array_keys($value)
+        );
+        if ($hasActionShape) {
+            return [$value + ['id' => $fallbackId]];
+        }
+        $entries = [];
+        foreach ($value as $key => $item) {
+            if (is_array($item)) {
+                $entries[] = $item + ['id' => (string) $key];
+            } elseif (is_string($item)) {
+                $entries[] = ['id' => (string) $key, 'label' => (string) $key, 'target' => $item];
+            }
+        }
+        return $entries;
+    }
+
+    private function normalizeAction(array $entry, int $index): ?array
+    {
+        $target = null;
+        $kind = 'request';
+        foreach (['endpoint', 'path', 'api', 'action', 'target'] as $key) {
+            if (isset($entry[$key]) && is_string($entry[$key]) && trim($entry[$key]) !== '') {
+                $target = trim($entry[$key]);
+                break;
+            }
+        }
+        if ($target === null) {
+            foreach (['href', 'url', 'route', 'link'] as $key) {
+                if (isset($entry[$key]) && is_string($entry[$key]) && trim($entry[$key]) !== '') {
+                    $target = trim($entry[$key]);
+                    $kind = 'link';
+                    break;
+                }
+            }
+        }
+        if ($target === null || preg_match('#^(?:[a-z][a-z0-9+.-]*:|//)#i', $target)) {
+            return null;
+        }
+        $target = '/' . ltrim($target, '/');
+        $method = strtoupper((string) ($entry['method'] ?? ($kind === 'link' ? 'GET' : 'POST')));
+        if (!in_array($method, ['GET', 'POST'], true)) {
+            $method = 'POST';
+        }
+        $payload = $entry['payload'] ?? $entry['body'] ?? $entry['data'] ?? $entry['params'] ?? [];
+        if (!is_array($payload)) {
+            $payload = [];
+        }
+        $label = $entry['label'] ?? $entry['title'] ?? $entry['name'] ?? ('插件操作 ' . ($index + 1));
+        $confirm = $entry['confirm'] ?? $entry['confirmation'] ?? '';
+        return [
+            'id' => (string) ($entry['id'] ?? $entry['code'] ?? 'action-' . ($index + 1)),
+            'label' => mb_substr(trim((string) $label), 0, 80),
+            'description' => mb_substr(trim((string) ($entry['description'] ?? '')), 0, 160),
+            'target' => $target,
+            'method' => $method,
+            'kind' => $kind,
+            'payload' => $payload,
+            'confirm' => mb_substr(trim((string) $confirm), 0, 200),
+        ];
     }
 
     /**

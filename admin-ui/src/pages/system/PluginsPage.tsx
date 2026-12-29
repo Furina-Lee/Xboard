@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, BookOpen, Download, ExternalLink, Plug, Power, PowerOff, Search, Settings2, ShieldCheck, Trash2, Upload, XCircle } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import type { PluginInfo } from '../../lib/types';
+import type { PluginAction, PluginInfo } from '../../lib/types';
 import { legacyUrl } from '../../nav';
 import { Badge, Button, Card, Empty, Input, Menu, PageHeader, Segmented, Spinner } from '../../components/ui';
 import { Drawer, useFeedback } from '../../components/feedback';
@@ -19,18 +19,38 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
   const [values, setValues] = useState<Record<string, any>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [actions, setActions] = useState<PluginAction[]>([]);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    api.get<{ data: DynamicSchema }>('/plugin/config', { params: { code: plugin.code } })
+    api.get<{ data: DynamicSchema; actions?: PluginAction[] }>('/plugin/config', { params: { code: plugin.code } })
       .then((r) => {
         const s = r.data ?? {};
         const init = initialDynamicValues(s);
         setSchema(s);
+        setActions(Array.isArray(r.actions) ? r.actions : []);
         setLoaded(init);
         setValues(init);
       })
       .catch((e) => { setSchema({}); setError(e instanceof Error ? e.message : '配置加载失败'); });
   }, [plugin.code]);
+
+  const runAction = async (action: PluginAction) => {
+    if (action.confirm && !(await fb.confirm({ title: action.label, description: action.confirm, confirmText: '继续执行' }))) return;
+    setActionBusy(action.id);
+    try {
+      const result = action.kind === 'link'
+        ? (window.location.assign(action.target), null)
+        : action.method === 'GET'
+          ? await api.get<{ message?: string }>(action.target, { params: action.payload })
+          : await api.post<{ message?: string }>(action.target, action.payload ?? {});
+      if (result) fb.success(result.message || `${action.label}已完成`);
+    } catch (e) {
+      fb.error(e);
+    } finally {
+      setActionBusy(null);
+    }
+  };
 
   const submit = async () => {
     setBusy(true);
@@ -55,6 +75,17 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
           <DynamicFields schema={schema} values={values} original={loaded} onChange={(k, v) => setValues((s) => ({ ...s, [k]: v }))} />
         </form>
       )}
+      {actions.length > 0 && <section className="plugin-config-actions" aria-label="插件快捷操作">
+        <div className="plugin-config-actions-head">
+          <div><b>快捷操作</b><span>由插件提供的管理操作</span></div>
+        </div>
+        <div className="plugin-config-actions-list">
+          {actions.map((action) => <Button key={action.id} size="sm" variant="ghost" loading={actionBusy === action.id}
+            title={action.description || action.label} onClick={() => runAction(action)}>
+            {action.label}
+          </Button>)}
+        </div>
+      </section>}
       {error && <div className="form-error" role="alert" style={{ marginTop: 14 }}>{error}</div>}
     </Drawer>
   );

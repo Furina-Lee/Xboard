@@ -377,7 +377,7 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         } });
       case '/plugin/getPlugins':
         return json({ data: [
-          { code: 'telegram', name: 'Telegram Bot 集成', version: '1.0.1', description: 'Telegram Bot 消息处理', author: 'XBoard Team', type: 'feature', is_installed: true, is_enabled: true, is_protected: true, can_be_deleted: false, config: {}, readme: '# 说明', need_upgrade: false },
+          { code: 'telegram', name: 'Telegram Bot 集成', version: '1.0.1', description: 'Telegram Bot 消息处理', author: 'XBoard Team', type: 'feature', is_installed: true, is_enabled: true, is_protected: true, can_be_deleted: false, config: {}, actions: [{ id: 'test-connection', label: '测试连接', description: '检查当前插件配置', target: '/plugin/telegram/test', method: 'POST', kind: 'request', payload: {} }], readme: '# 说明', need_upgrade: false },
           { code: 'epay', name: 'EPay', version: '1.0.0', description: '易支付', author: 'XBoard', type: 'payment', is_installed: false, is_enabled: false, is_protected: true, can_be_deleted: false, config: {}, readme: '', need_upgrade: false },
         ] });
       case '/plugin/config':
@@ -385,7 +385,9 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         return json({ data: {
           enable_ticket_notify: { type: 'boolean', label: '开启工单通知', description: '', value: true, options: [] },
           start_welcome_title: { type: 'string', label: '欢迎标题', description: '', value: '欢迎', options: [] },
-        } });
+        }, actions: [{ id: 'test-connection', label: '测试连接', description: '检查当前插件配置', target: '/plugin/telegram/test', method: 'POST', kind: 'request', payload: {} }] });
+      case '/plugin/telegram/test':
+        return json({ message: '连接正常' });
       case '/plugin/install':
         return json({ message: '插件安装成功' });
       case '/theme/getThemes':
@@ -1052,6 +1054,9 @@ test('插件、主题、邮件模板：请求格式', async ({ page }) => {
   await page.locator('.plugin-list > li').filter({ hasText: 'EPay' }).getByRole('button', { name: '安装' }).click();
   await expect.poll(() => captured.find((c) => c.path === '/plugin/install')?.body).toEqual({ code: 'epay' });
   await page.locator('.plugin-list > li').filter({ hasText: 'Telegram' }).getByRole('button', { name: '配置' }).click();
+  await expect(page.locator('.plugin-config-actions')).toContainText('快捷操作');
+  await page.locator('.plugin-config-actions').getByRole('button', { name: '测试连接' }).click();
+  await expect.poll(() => captured.find((c) => c.path === '/plugin/telegram/test')?.body).toEqual({});
   await page.locator('.drawer label:has-text("欢迎标题") input').fill('你好');
   await page.locator('.drawer').getByRole('button', { name: '保存' }).click();
   await expect.poll(() => captured.find((c) => c.path === '/plugin/config')?.body).toEqual({ code: 'telegram', config: { enable_ticket_notify: true, start_welcome_title: '你好' } });
