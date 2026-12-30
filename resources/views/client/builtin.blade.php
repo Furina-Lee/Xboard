@@ -1,4 +1,4 @@
-@php($assetPath = asset('assets/user/xboard/achen-1.4.4'))
+@php($assetPath = '/assets/user/xboard/achen-1.4.4')
 @php($classic = $userTheme === 'Achen')
 <!doctype html>
 <html lang="zh-CN">
