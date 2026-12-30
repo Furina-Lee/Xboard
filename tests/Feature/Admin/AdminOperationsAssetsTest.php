@@ -33,6 +33,8 @@ class AdminOperationsAssetsTest extends TestCase
         $main = $manifest['src/main.tsx'];
         $response->assertSee('/assets/admin-next/' . $main['file'], false)
             ->assertSee('/assets/admin-next/' . $main['css'][0], false);
+        $this->assertStringContainsString('src="/assets/admin-next/' . $main['file'] . '"', $response->getContent());
+        $this->assertStringNotContainsString('src="/assets/admin-next/' . $main['file'] . '?v=', $response->getContent());
         foreach ($manifest as $chunk) {
             foreach ([$chunk['file'], ...($chunk['css'] ?? [])] as $asset) {
                 $this->assertFileExists($dir . $asset);

@@ -22,15 +22,13 @@
     $manifestPath = public_path('assets/admin-next/manifest.json');
     $manifest = file_exists($manifestPath) ? json_decode(file_get_contents($manifestPath), true) : null;
     $entry = is_array($manifest) ? ($manifest['src/main.tsx'] ?? null) : null;
-    $assetVersion = !empty($entry['file']) && file_exists(public_path('assets/admin-next/' . $entry['file']))
-      ? (string) filemtime(public_path('assets/admin-next/' . $entry['file']))
-      : null;
   @endphp
   @if(!empty($entry['file']))
     @foreach(($entry['css'] ?? []) as $css)
-      <link rel="stylesheet" href="/assets/admin-next/{{ $css }}{{ $assetVersion ? '?v=' . $assetVersion : '' }}" />
+      <link rel="stylesheet" href="/assets/admin-next/{{ $css }}" />
     @endforeach
-    <script type="module" src="/assets/admin-next/{{ $entry['file'] }}{{ $assetVersion ? '?v=' . $assetVersion : '' }}"></script>
+    {{-- Vite filenames are content-hashed. Do not add a query string here because dynamic chunks import the entry module by its exact filename. --}}
+    <script type="module" src="/assets/admin-next/{{ $entry['file'] }}"></script>
   @endif
 </head>
 
