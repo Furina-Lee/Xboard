@@ -631,6 +631,27 @@ test('手机上：列表可全选、可排序，「更多操作」是底部动�
   expect(errors).toEqual([]);
 });
 
+test('手机上分配订单选择套餐不会关闭弹窗或跳页 @mobile', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '仅手机');
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/users');
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '更多操作' }).first().click();
+  await page.locator('.action-sheet').getByRole('menuitem', { name: '分配订单' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await pick(dialog.getByRole('combobox', { name: '套餐' }), '1');
+
+  // 选择套餐只更新表单，分配订单弹窗和当前用户页都必须保持不变。
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/#\/users$/);
+  await expect(dialog.getByRole('combobox', { name: '套餐' })).toContainText('标准套餐');
+  expect(errors).toEqual([]);
+});
+
 test('手机底部导航：常用页面直达、待回复工单数、「更多」打开菜单，返回列表时恢复滚动位置 @mobile', async ({ page, isMobile }) => {
   test.skip(!isMobile, '仅手机');
   const errors = collectErrors(page);
