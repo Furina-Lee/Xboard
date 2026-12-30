@@ -66,7 +66,9 @@ class AnalyticsController extends Controller
     {
         return $this->success(Cache::remember('ADMIN_ANALYTICS_RETENTION:' . date('Y-m-d-H'), self::CACHE_TTL, fn () => [
             'calendar' => $this->service->expiryCalendar(30),
-            'cohorts' => $this->service->cohorts(6),
+            // Include the current month plus seven earlier months so at least
+            // one cohort has reached six months even during the grace period.
+            'cohorts' => $this->service->cohorts(8),
         ]));
     }
 

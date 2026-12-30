@@ -2,6 +2,7 @@
 
 namespace App\Protocols;
 
+use App\Services\SubscriptionTemplateParser;
 use Symfony\Component\Yaml\Yaml;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\File;
@@ -94,7 +95,7 @@ class Stash extends AbstractProtocol
 
         $template = subscribe_template('stash');
 
-        $config = Yaml::parse($template);
+        $config = SubscriptionTemplateParser::clash($template);
         $proxy = [];
         $proxies = [];
 
@@ -137,10 +138,8 @@ class Stash extends AbstractProtocol
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        $config['proxies'] = array_merge($config['proxies'], $proxy);
         foreach ($config['proxy-groups'] as $k => $v) {
-            if (!is_array($config['proxy-groups'][$k]['proxies']))
-                $config['proxy-groups'][$k]['proxies'] = [];
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
                 foreach ($proxies as $dst) {
@@ -164,7 +163,7 @@ class Stash extends AbstractProtocol
         });
         $config['proxy-groups'] = array_values($config['proxy-groups']);
         // Force the current subscription domain to be a direct rule
-        $subsDomain = request()->header('Host');
+        $subsDomain = request()->getHost();
         if ($subsDomain) {
             array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
         }

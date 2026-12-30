@@ -400,7 +400,8 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
           email: { email_host: null, email_port: null, email_username: null, email_password: '', email_encryption: null, email_from_address: null, remind_mail_enable: false },
           telegram: { telegram_bot_enable: false, telegram_bot_token: '', telegram_webhook_url: null, telegram_discuss_link: null },
           app: { windows_version: '', windows_download_url: '', macos_version: '', macos_download_url: '', android_version: '', android_download_url: '' },
-          subscribe_template: { subscribe_template_singbox: '{}', subscribe_template_clash: 'mixed-port: 7890', subscribe_template_clashmeta: 'a', subscribe_template_stash: 'b', subscribe_template_surge: 'c', subscribe_template_surfboard: 'd' },
+          subscribe_ua: { rules: 'sample=clashmeta', templates: ['clashmeta', 'loon', 'singbox'] },
+          subscribe_template: { subscribe_template_singbox: '{"outbounds":[]}', subscribe_template_clash: 'mixed-port: 7890', subscribe_template_clashmeta: 'a', subscribe_template_stash: 'b', subscribe_template_surge: 'c', subscribe_template_surfboard: 'd', subscribe_template_loon: '[Proxy]\n{{PROXIES}}' },
         };
         const key = url.searchParams.get('key');
         return json({ data: key ? { [key]: all[key] } : all });
@@ -494,6 +495,314 @@ test('登录后仪表盘正常显示 @mobile', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('仪表盘刷新全部卡片，排行失败能重试并保留天数 @mobile', async ({ page }) => {
+  await mockApi(page);
+  let failOnce = true;
+  await page.route('**/stat/getTrafficRank**', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('type') === 'node' && params.get('days') === '1' && failOnce) {
+      failOnce = false;
+      return route.fulfill({ status: 503, json: { message: '稍后重试' } });
+    }
+    return route.fallback();
+  });
+  await login(page);
+  const node = page.locator('section.card').filter({ hasText: '节点流量排行' });
+  await expect(node.getByText('香港 01')).toBeVisible();
+  await node.getByRole('radio', { name: '今天' }).click();
+  await expect(node.getByText('流量排行加载失败')).toBeVisible();
+  await expect(node.getByText('香港 01')).toHaveCount(0);
+  await node.getByRole('button', { name: '重试' }).click();
+  await expect(node.getByText('香港 01')).toBeVisible();
+  const chart = page.locator('.chart-card');
+  await chart.getByRole('radio', { name: '90天' }).click();
+  await expect(chart.getByRole('img', { name: '趋势图' })).toBeVisible();
+  const requests: URL[] = [];
+  page.on('request', (r) => requests.push(new URL(r.url())));
+  await page.locator('.page-hero').getByRole('button', { name: '刷新' }).click();
+  await expect.poll(() => requests.filter((u) => u.pathname.endsWith('/stat/getOrder')).length).toBe(2);
+  for (const path of ['/stat/getStats', '/system/getQueueStats', '/alert/fetch']) {
+    await expect.poll(() => requests.some((u) => u.pathname.endsWith(path))).toBe(true);
+  }
+  await expect.poll(() => requests.filter((u) => u.pathname.endsWith('/stat/getTrafficRank'))
+    .map((u) => [u.searchParams.get('type'), u.searchParams.get('days')]).sort())
+    .toEqual([['node', '1'], ['user', '7']]);
+  await expect(node.getByRole('radio', { name: '今天' })).toBeChecked();
+  await expect(chart.getByRole('radio', { name: '90天' })).toBeChecked();
+});
+
+for (const blocked of ['读写', '写入']) {
+  test(`浏览器限制本地存储${blocked}时可登录、切换风格和退出`, async ({ page }) => {
+    await page.addInitScript((mode) => {
+      if (mode === '读写') {
+        Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } });
+      } else {
+        Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+      }
+    }, blocked);
+    const errors = collectErrors(page);
+    await mockApi(page);
+    const stats = page.waitForRequest('**/stat/getStats');
+    await login(page);
+    expect((await stats).headers().authorization).toBe('Bearer test-token');
+    await page.getByRole('button', { name: '切换界面风格' }).click();
+    await page.getByRole('menuitem', { name: /暗色科技/ }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.getByRole('button', { name: '退出登录' }).click();
+    await expect(page.getByLabel('邮箱')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test('更新优惠券时不能把代理错误页当成成功的空响应', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/coupon/update', (route) => route.fulfill({ contentType: 'text/html', body: '<html>系统维护中</html>' }));
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  const toggle = page.getByRole('switch', { name: '新年券 启用' });
+  await page.locator('label.switch').filter({ has: toggle }).click();
+  await expect(page.getByText('服务器返回了无法解析的内容')).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText('已停用')).toHaveCount(0);
+});
+
+test('导出用户时不能把错误页保存为 CSV', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/user/dumpCSV', (route) => route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>系统维护中</title>' }));
+  const downloads: string[] = [];
+  page.on('download', (d) => downloads.push(d.suggestedFilename()));
+  await login(page);
+  await page.goto('/assets/admin-next/#/users');
+  await page.getByText('批量操作', { exact: true }).click();
+  await page.getByRole('menuitem', { name: /导出 CSV/ }).click();
+  await expect(page.getByText('服务器未返回有效的导出文件')).toBeVisible();
+  expect(downloads).toEqual([]);
+});
+
+test('后台全部菜单在窄屏下能打开，内容不超出页面 @mobile', async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.setViewportSize({ width: info.project.name === 'mobile' ? 320 : 768, height: 700 });
+  await mockApi(page);
+  await login(page);
+  const links = await page.locator('.sidebar-nav a[href^="#/"]').evaluateAll(items => items.map(it => it.getAttribute('href')!));
+  expect(links.length).toBeGreaterThanOrEqual(26);
+  for (const hash of links) {
+    await test.step(hash, async () => {
+      if (hash !== '#/') {
+        const previous = await page.locator('main.content').elementHandle();
+        await page.goto('/assets/admin-next/' + hash);
+        await previous!.waitForElementState('hidden');
+      }
+      const main = page.locator('main.content');
+      await expect(main).toBeVisible();
+      await expect(main.locator('.spinner-wrap')).toHaveCount(0);
+      await expect(main).not.toHaveText('');
+      await expect(main).not.toContainText(/页面不存在|页面加载失败|\bNaN\b|Invalid Date/);
+      await page.evaluate(() => document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => resolve(null)))));
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect.soft(overflow, hash).toBeLessThanOrEqual(1);
+    });
+  }
+  expect(errors).toEqual([]);
+});
+
+test('系统状态接口失败不持续转圈，重试只刷新失败项目 @mobile', async ({ page }) => {
+  const requests = await mockApi(page);
+  await login(page);
+  await page.route('**/system/getSystemStatus', r => r.fulfill({ status: 503, json: { message: '状态服务暂停' } }), { times: 1 });
+  await page.route('**/system/getQueueWorkload', r => r.fulfill({ json: { data: true } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/system');
+  await expect(page.getByText('状态服务暂停')).toBeVisible();
+  await expect(page.getByText('队列负载加载失败')).toBeVisible();
+  await expect(page.getByText('xboard-master')).toBeVisible();
+  await expect(page.locator('main .spinner-wrap')).toHaveCount(0);
+  const masterRequests = () => requests.filter(r => r.path === '/system/getQueueMasters').length;
+  const initial = masterRequests();
+  await page.getByRole('alert').filter({ hasText: '状态服务暂停' }).getByText('重新加载').click();
+  await expect(page.getByText('定时任务', { exact: true })).toBeVisible();
+  await page.getByRole('alert').filter({ hasText: '队列负载加载失败' }).getByText('重新加载').click();
+  await expect(page.getByText('default', { exact: true })).toBeVisible();
+  expect(masterRequests()).toBe(initial);
+  await page.route('**/system/getHorizonFailedJobs*', r => r.fulfill({ status: 503, json: { message: '暂时无法查看任务' } }), { times: 1 });
+  await page.getByRole('tab', { name: '失败任务' }).click();
+  await expect(page.getByText('暂时无法查看任务')).toBeVisible();
+  await page.getByRole('alert').getByText('重新加载').click();
+  await expect(page.getByText(/SendEmailJob/).first()).toBeVisible();
+});
+
+test('工单和订单读取失败可以就地恢复，不误报记录已删除 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/ticket/fetch?id=*', r => r.fulfill({ status: 503, json: { message: '工单暂时不可用' } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/tickets');
+  await page.getByRole('button', { name: /节点连不上/ }).click();
+  await expect(page.getByText('工单暂时不可用')).toBeVisible();
+  await expect(page.getByText('工单不存在')).toHaveCount(0);
+  await page.getByRole('alert').getByText('重新加载').click();
+  await expect(page.getByText('请问用的是哪个客户端？')).toBeVisible();
+  await page.route('**/order/detail', r => r.fulfill({ status: 503, json: { message: '订单暂时不可用' } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/orders');
+  await page.locator('main [title="' + orders[0].trade_no + '"]').first().click();
+  await expect(page.getByText('订单暂时不可用')).toBeVisible();
+  await expect(page.getByText('订单不存在')).toHaveCount(0);
+  await page.getByRole('alert').getByText('重新加载').click();
+  await expect(page.locator('.drawer')).toContainText(orders[0].trade_no);
+});
+
+test('后台样式下载中断时补载一次，持续失败时可切换旧版 @mobile', async ({ page }) => {
+  let count = 0;
+  await page.route('**/assets/admin-next/assets/*.css*', (route) => {
+    count++;
+    if (count > 2) return route.fulfill({ status: 200, contentType: 'text/css', body: '/* empty CDN response */' });
+    return count === 2 ? route.continue() : route.abort();
+  });
+  await page.goto('/assets/admin-next/');
+  await expect(page.getByLabel('邮箱')).toBeVisible();
+  expect(count).toBe(2);
+  await expect(page.locator('html')).toHaveCSS('--xboard-admin-style-ready', '1');
+  await page.reload();
+  const error = page.getByRole('alert');
+  await expect(error).toContainText('后台样式加载失败');
+  await expect(error.getByRole('link', { name: '返回旧版后台' })).toHaveAttribute('href', '/admin?legacy=1#/');
+  await expect(page.getByLabel('邮箱')).toHaveCount(0);
+  expect(count).toBe(4);
+  await page.unroute('**/assets/admin-next/assets/*.css*');
+  await error.getByRole('button', { name: '刷新页面' }).click();
+  await expect(page.getByLabel('邮箱')).toBeVisible();
+});
+
+test('后台样式请求挂起时仍有旧版入口，迟到的样式可自动恢复 @mobile', async ({ page }) => {
+  await page.clock.install();
+  const css = '**/assets/admin-next/assets/*.css*';
+  let attempts = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route(css, async route => {
+    attempts++;
+    await pending;
+    await route.continue();
+  });
+  await page.goto('/assets/admin-next/', { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => attempts).toBe(1);
+  await page.clock.fastForward(11_000);
+  const alert = page.getByRole('alert');
+  await expect(alert.getByRole('link', { name: '返回旧版后台' })).toHaveAttribute('href', '/admin?legacy=1#/');
+  await expect(alert.getByRole('button', { name: '刷新页面' })).toBeVisible();
+  release();
+  await expect(page.getByLabel('邮箱')).toBeVisible();
+  expect(attempts).toBe(1);
+});
+
+test('用户列表请求停滞会超时并可手动恢复 @mobile', async ({ page }) => {
+  await page.clock.install();
+  await mockApi(page);
+  await login(page);
+  let attempts = 0;
+  await page.route('**/user/fetch', () => { attempts++; }, { times: 1 });
+  await page.goto('/assets/admin-next/#/users');
+  await expect.poll(() => attempts).toBe(1);
+  await page.clock.fastForward(31_000);
+  await expect(page.getByRole('alert')).toContainText('请求超时');
+  await page.getByRole('button', { name: '重新加载' }).click();
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+});
+
+test('提交优惠券状态后无响应会提示核对，不自动重放请求', async ({ page }) => {
+  await page.clock.install();
+  await mockApi(page);
+  await login(page);
+  let attempts = 0;
+  await page.route('**/coupon/update', () => { attempts++; });
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.locator('label.switch').filter({ has: page.getByRole('switch', { name: '新年券 启用' }) }).click();
+  await expect.poll(() => attempts).toBe(1);
+  await page.clock.fastForward(91_000);
+  await expect(page.getByText(/请求超时.*核对/)).toBeVisible();
+  expect(attempts).toBe(1);
+  await expect(page.getByRole('switch', { name: '新年券 启用' })).toBeChecked();
+});
+
+test('用户列表请求失败给出重试入口，重试后恢复数据 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/user/fetch', (r) => r.fulfill({ status: 503, json: { message: '用户服务维护中' } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/users');
+  await expect(page.getByText('用户服务维护中')).toBeVisible();
+  await expect(page.getByText('暂无数据')).toHaveCount(0);
+  await page.getByRole('button', { name: '重新加载' }).click();
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+});
+
+test('用户过期不足一天与数字字符串流量显示正确 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/user/fetch', (r) => r.fulfill({ json: {
+    data: [{ ...users[0], expired_at: NOW - 60, u: '1024', d: '1024', device_limit: 0 }], total: 1,
+  } }));
+  await page.goto('/assets/admin-next/#/users');
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+  await expect(page.getByText('已过期', { exact: true })).toBeVisible();
+  await expect(page.getByText('2.00 KB', { exact: true })).toBeVisible();
+  if ((page.viewportSize()?.width || 0) > 1000) await expect(page.getByText('1 / ∞', { exact: true })).toBeVisible();
+  await page.getByText('alice@example.com', { exact: true }).click();
+  await page.route('**/traffic-reset/user/7/history*', (route) => route.fulfill({ json: { data: {
+    user: { reset_count: 2, last_reset_at: NOW - 3600, next_reset_at: null }, history: [],
+  } } }));
+  await page.route('**/traffic-reset/user/7/history*', (route) => route.fulfill({ json: { data: true } }), { times: 1 });
+  await page.getByRole('tab', { name: '流量重置' }).click();
+  await expect(page.getByText('重置记录加载失败')).toBeVisible();
+  await page.locator('.drawer').getByText('重新加载').click();
+  await expect(page.getByText('还没有重置记录')).toBeVisible();
+  await expect(page.locator('.drawer').getByText('2.00 KB', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '立即重置流量' }).click();
+  await expect(page.locator('.modal')).toContainText('已用的 2.00 KB');
+  await page.locator('.modal').getByText('取消').click();
+});
+
+test('编辑套餐月末增加一个月，日期落在下月最后一天', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/user/fetch', r => r.fulfill({ json: {
+    data: [{ ...users[0], expired_at: Date.parse('2032-01-31T22:11:00+08:00') / 1000 }], total: 1,
+  } }));
+  await page.goto('/assets/admin-next/#/users');
+  await page.getByText('alice@example.com', { exact: true }).click();
+  await page.getByRole('tab', { name: '编辑资料' }).click();
+  const form = page.locator('.drawer');
+  await expect(form.getByText('2032-01-31 22:11')).toBeVisible();
+  await page.getByRole('button', { name: '+1 个月' }).click();
+  await expect(form.getByText('2032-02-29 22:11')).toBeVisible();
+  await page.getByRole('button', { name: '+1 年' }).click();
+  await expect(form.getByText('2033-02-28 22:11')).toBeVisible();
+});
+
+test('用户管理的日期等于条件包含当天全部时间，更新搜索链接后输入框同步', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  const params = new URLSearchParams({ q: 'alice', adv: JSON.stringify([{field: 'expired_at', op: 'eq', value: '2032-02-29'}]) });
+  await page.goto('/assets/admin-next/#/users?' + params);
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+  const day = Date.parse('2032-02-29T00:00:00+08:00') / 1000;
+  expect(captured.filter(c => c.path === '/user/fetch').at(-1)?.body.filter).toEqual([
+    {id: 'email', value: 'alice'}, {id: 'expired_at', value: 'gte:' + day}, {id: 'expired_at', value: 'lt:' + (day + 86400)},
+  ]);
+  await page.goto('/assets/admin-next/#/users?q=bob');
+  await expect(page.getByLabel('搜索邮箱')).toHaveValue('bob');
+});
+
+test('不完整的筛选链接不会导致空白页或直接扩大批量操作范围', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/users?adv=%7B%7D');
+  await expect(page.getByText('筛选条件无效')).toBeVisible();
+  await expect(page.getByText('批量操作', {exact:true})).toHaveCount(0);
+  expect(captured.filter(c => c.path === '/user/fetch')).toHaveLength(0);
+  await page.getByRole('button', { name: '清空筛选' }).click();
+  await expect(page.getByText('alice@example.com', { exact: true })).toBeVisible();
+});
+
 test('用户列表、编辑只提交改动字段并保留邀请人', async ({ page }) => {
   const errors = collectErrors(page);
   const captured = await mockApi(page);
@@ -509,7 +818,40 @@ test('用户列表、编辑只提交改动字段并保留邀请人', async ({ pa
   await expect(page.getByText('保存成功')).toBeVisible();
 
   const update = captured.find((c) => c.path === '/user/update');
-  expect(update?.body).toEqual({ id: 7, invite_user_email: 'boss@example.com', device_limit: 5 });
+  expect(update?.body).toEqual({ id: 7, device_limit: 5 });
+  expect(errors).toEqual([]);
+});
+
+test('编辑用户不截断输错的数字，明确清空邀请人才提交空值 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/users');
+  await page.getByText('alice@example.com', { exact: true }).click();
+  await page.getByRole('tab', { name: '编辑资料' }).click();
+  const drawer = page.locator('.drawer');
+  const save = drawer.getByRole('button', { name: '保存', exact: true });
+  const rate = drawer.locator('label:has-text("推荐返利比例") input');
+  const balance = drawer.locator('label:has-text("佣金余额") input');
+  await rate.fill('9.9');
+  await save.click();
+  await expect(drawer.getByRole('alert')).toContainText('整数');
+  await rate.fill('0');
+  await balance.fill('10.002');
+  await save.click();
+  await expect(drawer.getByRole('alert')).toContainText('最多两位小数');
+  await balance.fill('0.29');
+  const transfer = drawer.locator('label:has-text("总流量") input');
+  await transfer.fill('10GB');
+  await save.click();
+  await expect(drawer.getByRole('alert')).toContainText('总流量');
+  expect(captured.filter((c) => c.path === '/user/update')).toHaveLength(0);
+  await transfer.fill('1.5');
+  await drawer.locator('label:has-text("邀请人邮箱") input').fill('');
+  await save.click();
+  await expect.poll(() => captured.find((c) => c.path === '/user/update')?.body).toEqual({
+    id: 7, invite_user_email: null, commission_rate: 0, commission_balance: 0.29, transfer_enable: 1610612736,
+  });
   expect(errors).toEqual([]);
 });
 
@@ -525,6 +867,46 @@ test('用户筛选参数与旧后台格式一致', async ({ page }) => {
     { id: 'plan_id', value: 'eq:1' },
     expect.objectContaining({ id: 'expired_at', value: expect.stringMatching(/^lt:\d+$/) }),
   ]));
+});
+
+test('分配订单可重试读取套餐、清空未定价周期的旧金额且只提交一次 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/orders');
+  await page.route('**/plan/fetch*', (r) => r.fulfill({ status: 503, json: { message: '暂时无法读取套餐' } }), { times: 1 });
+  let submitted = 0;
+  await page.route('**/order/assign*', async (r) => {
+    submitted++;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await r.fallback();
+  });
+  await page.getByRole('button', { name: '分配订单' }).click();
+  const dialog = page.getByRole('dialog');
+  const create = dialog.getByRole('button', { name: '创建订单' });
+  await expect(dialog.getByText('套餐加载失败')).toBeVisible();
+  await expect(create).toBeDisabled();
+  await dialog.getByRole('button', { name: '重新加载' }).click();
+  await dialog.locator('label:has-text("用户邮箱") input').fill('alice@example.com');
+  await pick(dialog.locator('label:has-text("套餐") [data-part=trigger]'), '1');
+  const periods = dialog.locator('label:has-text("周期") [data-part=trigger]');
+  const amount = dialog.locator('label:has-text("支付金额") input');
+  await pick(periods, 'year_price');
+  await expect(amount).toHaveValue('200');
+  await pick(periods, 'quarter_price');
+  await expect(amount).toHaveValue('');
+  await expect(dialog.getByText('此周期未定价，请手动填写金额')).toBeVisible();
+  for (const bad of ['0.001', '-1', '21474836.48']) {
+    await amount.fill(bad);
+    await create.click();
+    await expect(dialog.getByRole('alert')).toContainText('最多两位小数');
+  }
+  expect(submitted).toBe(0);
+  await amount.fill('0.29');
+  await create.dblclick();
+  await expect(create).toBeDisabled();
+  await expect(dialog).toHaveCount(0);
+  expect(submitted).toBe(1);
+  expect(captured.find((c) => c.path === '/order/assign')?.body).toEqual({ email: 'alice@example.com', plan_id: 1, period: 'quarter_price', total_amount: 29 });
 });
 
 test('订单：分配订单金额按分提交、周期用旧版键；标记已支付', async ({ page }) => {
@@ -564,6 +946,99 @@ test('手机上能打开菜单和用户详情 @mobile', async ({ page, isMobile 
   await page.getByRole('link', { name: '用户管理' }).click();
   await page.getByText('alice@example.com', { exact: true }).click();
   await expect(page.getByRole('tab', { name: '编辑资料' })).toBeVisible();
+});
+
+test('关闭抽屉后立即切换页面，延迟的返回不能把礼品卡页切回优惠券 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/orders');
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '添加优惠券' }).click();
+  // 模拟异步 history.go 排在用户下一次页面跳转之后才执行。
+  await page.evaluate(() => {
+    const go = history.go.bind(history);
+    history.go = (delta) => {
+      window.addEventListener('resume-back', () => go(delta), { once: true });
+    };
+    window.addEventListener('resume-back', () => { history.go = go; }, { once: true });
+  });
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  await page.getByRole('heading', { name: '优惠券', exact: true }).waitFor();
+  await page.goto('/assets/admin-next/#/gift-cards');
+  await page.getByRole('heading', { name: '礼品卡', exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('resume-back'));
+  });
+  await page.getByRole('button', { name: '生成兑换码', exact: true }).first().click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/gift-cards$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/coupons$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/orders$/);
+  expect(errors).toEqual([]);
+});
+
+test('关掉弹窗后立即再打开，上一次的延迟返回不能误关新弹窗 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/orders');
+  await page.goto('/assets/admin-next/#/gift-cards');
+  const generate = page.getByRole('button', { name: '生成兑换码', exact: true }).first();
+  await generate.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  const historyLength = await page.evaluate(() => history.length);
+  for (let i = 0; i < 3; ++i) {
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await generate.click();
+    await expect(dialog).toBeVisible();
+    expect(await page.evaluate(() => history.length)).toBe(historyLength);
+  }
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/gift-cards$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/orders$/);
+  expect(errors).toEqual([]);
+});
+
+test('手动取消确认框后按返回只关详情，前进途中过滤已关闭的弹窗 @mobile', async ({ page, isMobile }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/orders');
+  await page.goto('/assets/admin-next/#/users');
+  const details = page.getByText('alice@example.com', { exact: true }).first();
+  await details.click();
+  const dialogs = page.getByRole('dialog');
+  await dialogs.getByRole('button', { name: '删除用户' }).click();
+  await expect(dialogs).toHaveCount(2);
+  await page.locator('.modal').getByRole('button', { name: '关闭' }).click();
+  await expect(dialogs).toHaveCount(1);
+  await page.goBack();
+  await expect(dialogs).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/users$/);
+  await details.click();
+  await dialogs.getByRole('button', { name: '关闭' }).click();
+  await expect(dialogs).toHaveCount(0);
+  if (isMobile) await page.locator('.tabbar a[href="#/tickets"]').click();
+  else await page.getByRole('link', { name: '工单管理' }).click();
+  await expect(page).toHaveURL(/#\/tickets$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/users$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/orders$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/#\/users$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/#\/tickets$/);
+  await expect(dialogs).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
 
 test('手机上返回键先关浮层，不离开当前页面 @mobile', async ({ page, isMobile }) => {
@@ -748,6 +1223,49 @@ test('界面风格可切换并记住；快速跳转能按邮箱搜用户', async
   expect(errors).toEqual([]);
 });
 
+test('套餐价格保留明确的零元周期，拒绝分以下及超出上限的金额 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.route('**/plan/fetch*', (r) => r.fulfill({ json: { data: [
+    { ...plans[0], prices: { monthly: 0, quarterly: null } },
+  ] } }));
+  await page.goto('/assets/admin-next/#/plans');
+  await expect(page.locator('.price-tag').filter({ hasText: '月付' }).first()).toContainText('¥0');
+  await page.getByText('标准套餐', { exact: true }).click();
+  const quarterly = page.locator('.drawer label:has-text("季付") input');
+  const save = page.locator('.drawer').getByRole('button', { name: '保存', exact: true });
+  for (const bad of ['0.001', '21474836.48', '1e5']) {
+    await quarterly.fill(bad);
+    await save.click();
+    await expect(page.locator('.drawer [role=alert]')).toContainText('最多两位小数');
+  }
+  expect(captured.filter((c) => c.path === '/plan/save')).toHaveLength(0);
+  await quarterly.fill('0.29');
+  await save.click();
+  await expect.poll(() => captured.find((c) => c.path === '/plan/save')?.body).toMatchObject({
+    prices: { monthly: 0, quarterly: 0.29, yearly: null },
+  });
+});
+
+test('切换套餐新购后搜索再清除，不能还原成旧开关 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/plans');
+  const sell = page.getByRole('switch', { name: '标准套餐 新购' });
+  await expect(sell).toBeChecked();
+  await page.locator('label.switch').filter({ has: sell }).click();
+  await expect.poll(() => captured.filter(c => c.path === '/plan/update')).toHaveLength(1);
+  await expect(sell).not.toBeChecked();
+  await expect(sell).toBeEnabled();
+  const query = page.getByPlaceholder('搜索套餐名称');
+  await query.fill('不存在的套餐');
+  await expect(sell).toHaveCount(0);
+  await query.clear();
+  await expect(sell).toBeVisible();
+  await expect(sell).not.toBeChecked();
+  expect(captured.filter(c => c.path === '/plan/update')).toHaveLength(1);
+});
+
 test('套餐：编辑提交与旧后台一致的字段；开关只改单个字段', async ({ page }) => {
   const errors = collectErrors(page);
   const captured = await mockApi(page);
@@ -769,6 +1287,75 @@ test('套餐：编辑提交与旧后台一致的字段；开关只改单个字�
     speed_limit: null, capacity_limit: null, device_limit: 3, reset_traffic_method: null, force_update: false,
   });
   expect(errors).toEqual([]);
+});
+
+test('套餐容量为零或达到上限时清楚标为售罄 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/plan/fetch*', (r) => r.fulfill({ json: { data: [
+    { ...plans[0], capacity_limit: 0 },
+    { ...plans[0], id: 2, name: '满员套餐', capacity_limit: 4 },
+  ] } }));
+  await page.goto('/assets/admin-next/#/plans');
+  await expect(page.getByText('已售罄 · 上限 0')).toBeVisible();
+  await expect(page.getByText('已售罄 · 上限 4')).toBeVisible();
+  await page.getByText('标准套餐', { exact: true }).click();
+  await expect(page.getByText('留空不限制，填 0 时视为售罄')).toBeVisible();
+});
+
+test('节点绑定必须明确选择，服务器列表请求失败时不能误解绑 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.route('**/server/machine/fetch*', (r) => r.fulfill({ status: 503, json: { message: '暂不可用' } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/nodes');
+  const open = async () => {
+    await page.getByRole('button', { name: '更多操作' }).first().click();
+    await page.getByRole('menuitem', { name: '绑定到服务器' }).click();
+  };
+  await open();
+  const dialog = page.getByRole('dialog');
+  const save = dialog.getByRole('button', { name: '确定' });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole('button', { name: '重新加载服务器' }).click();
+  await expect(dialog.getByRole('combobox')).toBeEnabled();
+  await expect(save).toBeDisabled();
+  const updates = () => captured.filter((c) => c.path === '/server/manage/batchUpdate').map((c) => c.body);
+  expect(updates()).toHaveLength(0);
+  await pick(dialog.getByRole('combobox'), '3');
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(updates()).toEqual([{ ids: [11], machine_id: 3 }]);
+  await open();
+  await pick(dialog.getByRole('combobox'), 'none');
+  await dialog.getByRole('button', { name: '解除绑定', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(updates()).toEqual([{ ids: [11], machine_id: 3 }, { ids: [11], machine_id: null }]);
+});
+
+test('编辑节点可重试加载权限组、路由和服务器，保留表单与原绑定 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  for (const part of ['machine', 'group', 'route']) {
+    await page.route('**/server/' + part + '/fetch*', (r) => r.fulfill({ status: 503, json: { message: '暂不可用' } }), { times: 1 });
+  }
+  await page.goto('/assets/admin-next/#/nodes');
+  await page.getByText('香港 01', { exact: true }).click();
+  const drawer = page.locator('.drawer');
+  await drawer.locator('label:has-text("节点名称") input').fill('节点改名');
+  await expect(drawer.getByText('还没有权限组')).toHaveCount(0);
+  const machine = drawer.locator('label:has-text("绑定服务器") [data-part=trigger]');
+  await expect(machine).toContainText('服务器 #3');
+  await drawer.getByRole('button', { name: '重新加载权限组' }).click();
+  await drawer.getByRole('button', { name: '重新加载服务器' }).click();
+  await expect(machine).toContainText('香港机房 A');
+  await drawer.getByRole('tab', { name: '高级' }).click();
+  await expect(drawer.getByText('还没有路由规则')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '重新加载路由规则' }).click();
+  await expect(drawer.getByText(routes[0].remarks)).toBeVisible();
+  await drawer.getByRole('button', { name: '保存' }).click();
+  await expect.poll(() => captured.find((c) => c.path === '/server/manage/save')?.body).toMatchObject({
+    id: 11, name: '节点改名', machine_id: 3, group_ids: ['1'],
+  });
 });
 
 test('节点：开关、批量操作和排序的请求格式', async ({ page }) => {
@@ -839,6 +1426,40 @@ test('服务器负载保留 CPU 小数并独立显示节点数 @mobile', async (
   await detail.locator('.chart').hover({ position: { x: 55, y: 30 } });
   await expect(detail.locator('.chart-tip-row').first()).toContainText('0.23%');
   expect(errors).toEqual([]);
+});
+
+test('权限组保存较慢时连续回车只提交一次，失败后保留输入并允许重试 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/server-groups');
+  await page.getByText('基础组', { exact: true }).first().click();
+  const modal = page.getByRole('dialog');
+  const name = modal.getByPlaceholder('例如：基础组');
+  let attempts = 0;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/server/group/save', async route => {
+    attempts++;
+    if (attempts > 1) return route.fallback();
+    await waiting;
+    await route.fulfill({ status: 503, json: { message: '暂未保存' } });
+  });
+  await name.fill('临时分组');
+  await name.press('Enter');
+  await expect.poll(() => attempts).toBe(1);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  expect(attempts).toBe(1);
+  await expect(modal.getByRole('button', { name: '保存' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeVisible();
+  expect(attempts).toBe(1);
+  release();
+  await expect(modal.getByRole('alert')).toContainText('暂未保存');
+  await expect(name).toHaveValue('临时分组');
+  await modal.getByRole('button', { name: '保存' }).click();
+  await expect(modal).toHaveCount(0);
+  expect(attempts).toBe(2);
 });
 
 test('服务器、路由、权限组：保存请求格式', async ({ page }) => {
@@ -949,6 +1570,43 @@ test('工单：默认看待回复、回车发送回复（手机上回车换行�
   expect(errors).toEqual([]);
 });
 
+test('列表写入期间不重复切换或基于旧数据排序，保存完成才解锁 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  const sort = page.getByRole('button', { name: '调整顺序' });
+  for (const [section, name, endpoint] of [
+    ['knowledge', '常见问题 显示', 'knowledge/show'],
+    ['nodes', '日本 02 显示', 'server/manage/update'],
+    ['notices', '维护通知 显示', 'notice/show'],
+  ]) {
+    await page.goto('/assets/admin-next/#/' + section);
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/' + endpoint, async route => { await wait; await route.fallback(); }, { times: 1 });
+    const toggle = page.getByRole('switch', { name });
+    await page.locator('label.switch').filter({ has: toggle }).click();
+    await expect(toggle).toBeDisabled();
+    await expect(sort).toBeDisabled();
+    release();
+    await expect(toggle).toBeEnabled();
+    await expect(sort).toBeEnabled();
+  }
+  await sort.click();
+  await expect(page.getByRole('button', { name: '添加公告' })).toBeDisabled();
+  const down = page.getByRole('button', { name: '下移' }).first();
+  await down.click();
+  let finish!: () => void;
+  const saving = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/notice/sort', async route => { await saving; await route.fallback(); });
+  const save = page.getByRole('button', { name: '保存排序' });
+  await save.click();
+  await expect(down).toBeDisabled();
+  await expect(page.getByRole('button', { name: '取消', exact: true })).toBeDisabled();
+  finish();
+  await expect(save).toHaveCount(0);
+  await expect(sort).toBeEnabled();
+});
+
 test('公告与知识库：保存、显示开关和排序的请求格式', async ({ page }) => {
   const errors = collectErrors(page);
   const captured = await mockApi(page);
@@ -964,6 +1622,8 @@ test('公告与知识库：保存、显示开关和排序的请求格式', async
   await page.locator('.drawer .tag-input input').press('Enter');
   await page.getByRole('button', { name: '发布' }).click();
   await expect.poll(() => captured.find((c) => c.path === '/notice/save')?.body).toEqual({ title: '新节点上线', content: '新加坡节点已上线', img_url: null, tags: ['上新'], show: true });
+  await expect(page.locator('.drawer')).toHaveCount(0);
+  await expect.poll(() => captured.gets.filter(g => g.path === '/notice/fetch').length).toBeGreaterThanOrEqual(3);
   await page.getByRole('button', { name: '调整顺序' }).click();
   await page.getByRole('button', { name: '下移' }).first().click();
   await page.getByRole('button', { name: '保存排序' }).click();
@@ -977,6 +1637,23 @@ test('公告与知识库：保存、显示开关和排序的请求格式', async
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect.poll(() => captured.find((c) => c.path === '/knowledge/save')?.body).toEqual({ id: 51, title: 'Windows 使用教程', category: '使用教程', language: 'zh-CN', body: '# 第一步\n下载客户端', show: true });
   expect(errors).toEqual([]);
+});
+
+test('套餐接口中断不把优惠券关联项标为已删除，重试后保留勾选 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  let offline = true;
+  await page.route('**/plan/fetch*', (r) => offline
+    ? r.fulfill({ status: 503, json: { message: '套餐暂不可用' } })
+    : r.fallback());
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByText('新年券', { exact: true }).click();
+  const drawer = page.locator('.drawer');
+  await expect(drawer.getByText('套餐加载失败')).toBeVisible();
+  await expect(drawer.getByText(/已删除/)).toHaveCount(0);
+  offline = false;
+  await drawer.getByRole('button', { name: '重新加载套餐' }).click();
+  await expect(drawer.locator('.check-item', { hasText: '标准套餐' }).getByRole('checkbox')).toBeChecked();
 });
 
 test('优惠券：金额按分提交、启用开关走 coupon/update', async ({ page }) => {
@@ -1001,6 +1678,59 @@ test('优惠券：金额按分提交、启用开关走 coupon/update', async ({ 
   expect(errors).toEqual([]);
 });
 
+test('优惠券和礼品卡不能将零或小数批量数量悄悄改成单张 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '添加优惠券' }).click();
+  const drawer = page.locator('.drawer');
+  await drawer.locator('label:has-text("优惠券名称") input').fill('批量测试');
+  const amount = drawer.locator('label:has-text("优惠金额") input');
+  await amount.fill('0.001');
+  await drawer.getByRole('button', { name: '创建', exact: true }).click();
+  await expect(drawer.getByText('优惠金额最多保留两位小数')).toBeVisible();
+  await amount.fill('0.29');
+  for (const count of ['0', '1.7']) {
+    await drawer.locator('label:has-text("批量生成数量") input').fill(count);
+    await drawer.getByRole('button', { name: '批量生成', exact: true }).click();
+    await expect(drawer.getByText('批量生成数量须为 1–500 的整数')).toBeVisible();
+  }
+  expect(captured.some((c) => c.path === '/coupon/generate')).toBe(false);
+  await drawer.getByRole('button', { name: '取消' }).click();
+  await page.goto('/assets/admin-next/#/gift-cards');
+  await page.getByRole('button', { name: '生成兑换码' }).first().click();
+  const modal = page.locator('.modal');
+  const count = modal.locator('label:has-text("生成数量") input');
+  await count.fill('1.5');
+  await modal.getByRole('button', { name: '生成', exact: true }).click();
+  await expect(modal.getByText('生成数量须为 1–10000 的整数')).toBeVisible();
+  await count.fill('3');
+  await modal.locator('label:has-text("有效期") input').fill('0');
+  await modal.getByRole('button', { name: '生成', exact: true }).click();
+  await expect(modal.getByText('有效期须为正整数小时，留空长期有效')).toBeVisible();
+  expect(captured.some((c) => c.path === '/gift-card/generate-codes')).toBe(false);
+});
+
+test('礼品卡兑换图表显示日期，选择单日仍能看到数据点 @mobile', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-04-24T03:00:00Z'));
+  await mockApi(page);
+  await page.route('**/gift-card/statistics', (route) => route.fulfill({ json: { data: {
+    total_stats: { templates_count: 1, active_templates_count: 1, codes_count: 2, used_codes_count: 2, usages_count: 2 },
+    daily_usages: [{ date: '2026-04-24', count: 2 }], type_stats: [],
+  } } }));
+  await login(page);
+  await page.goto('/assets/admin-next/#/gift-cards?tab=stats');
+  const chart = page.getByRole('img', { name: '趋势图' });
+  await expect(chart.locator('text').filter({ hasText: '04-24' })).toBeVisible();
+  await page.getByRole('button', { name: '开始日期' }).click();
+  const pop = page.locator('[data-scope=date-picker][data-part=content][data-state=open]');
+  await pop.getByRole('button', { name: '今天', exact: true }).click();
+  await expect(chart.locator('circle[r="4"]')).toHaveCount(1);
+  await chart.click();
+  await expect(page.locator('.chart-tip-date')).toHaveText('2026-04-24');
+  await expect(page.locator('.chart-tip b')).toHaveText('2');
+});
+
 test('礼品卡：模板奖励按分和字节提交、生成兑换码', async ({ page }) => {
   const errors = collectErrors(page);
   const captured = await mockApi(page);
@@ -1022,6 +1752,84 @@ test('礼品卡：模板奖励按分和字节提交、生成兑换码', async ({
   await expect(page.getByText('GCABC123')).toBeVisible();
   expect(captured.filter((c) => c.path === '/gift-card/codes').pop()?.body).toEqual({ page: 1, per_page: 20, batch_id: 'batch-2' });
   expect(errors).toEqual([]);
+});
+
+test('没有批次号的礼品卡仍能查看，部分使用的分享码可暂停并恢复 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  let status = 1;
+  await page.route('**/gift-card/codes', route => route.fulfill({ json: {
+    data: [{ id: 81, template_id: 71, code: 'GCSHARE123', batch_id: null, status,
+      usage_count: 1, max_usage: 2, expires_at: null, created_at: NOW }],
+    total: 1, current_page: 1, last_page: 1, per_page: 20,
+  } }));
+  await page.route('**/gift-card/toggle-code', route => {
+    status = route.request().postDataJSON().action === 'disable' ? 3 : 1;
+    return route.fulfill({ json: { data: true } });
+  });
+  await login(page);
+  await page.goto('/assets/admin-next/#/gift-cards?tab=codes');
+  await expect(page.getByText('GCSHARE123', { exact: true })).toBeVisible();
+  const menu = page.getByRole('button', { name: '更多操作' }).first();
+  await menu.click();
+  await expect(page.getByRole('menuitem', { name: '导出该批次' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: '禁用' }).click();
+  await expect(page.locator('.badge').filter({ hasText: /^已禁用$/ }).first()).toBeVisible();
+  await menu.click();
+  await page.getByRole('menuitem', { name: '启用' }).click();
+  await expect(page.getByText('部分使用')).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('从旧批次生成礼品卡 CSV 后自动清除旧批次筛选 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/gift-cards?tab=codes');
+  await page.getByRole('button', { name: '生成兑换码' }).first().click();
+  await page.locator('.modal').getByRole('button', { name: '生成', exact: true }).click();
+  const lastQuery = () => captured.filter(c => c.path === '/gift-card/codes').pop()?.body;
+  await expect.poll(lastQuery).toMatchObject({ batch_id: 'batch-2' });
+  await page.route('**/gift-card/generate-codes', route => route.fulfill({ contentType: 'text/csv', body: 'code\nGCNEW123\n' }));
+  await page.getByRole('button', { name: '生成兑换码' }).first().click();
+  const modal = page.locator('.modal');
+  await modal.getByText('生成后下载 CSV').click();
+  const downloaded = page.waitForEvent('download');
+  await modal.getByRole('button', { name: '生成', exact: true }).click();
+  expect((await downloaded).suggestedFilename()).toBe('gift_codes.csv');
+  await expect.poll(lastQuery).toEqual({ page: 1, per_page: 20 });
+});
+
+test('礼品卡切换为盲盒时清除旧奖励，并阻止空奖池和无效权重 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/gift-cards');
+  await page.getByText('新人礼包', { exact: true }).click();
+  const drawer = page.locator('.drawer');
+  const submit = drawer.getByRole('button', { name: '保存', exact: true });
+  const alert = drawer.getByRole('alert');
+  await drawer.getByRole('radio', { name: '盲盒礼品卡' }).click();
+  await submit.click();
+  await expect(alert).toHaveText('请至少添加一项随机奖励');
+  await expect(alert).toBeInViewport();
+  await drawer.getByText('添加奖励项').click();
+  await submit.click();
+  await expect(alert).toHaveText('每个随机奖励项都需要有效的奖励内容');
+  const weight = drawer.locator('label:has-text("权重") input');
+  await weight.fill('0.5');
+  await submit.click();
+  await expect(alert).toHaveText('随机奖励的权重必须是正整数');
+  await weight.fill('1');
+  await drawer.locator('.random-item label:has-text("余额") input').fill('2.56');
+  const rate = drawer.locator('label:has-text("邀请人奖励比例") input');
+  await rate.fill('1.5');
+  await submit.click();
+  await expect(alert).toHaveText('邀请人奖励比例需在 0 到 1 之间');
+  expect(captured.some((c) => c.path === '/gift-card/update-template')).toBe(false);
+  await rate.fill('0.25');
+  await submit.click();
+  await expect.poll(() => captured.find((c) => c.path === '/gift-card/update-template')?.body?.rewards).toEqual({
+    random_rewards: [{ weight: 1, balance: 256 }], invite_reward_rate: 0.25,
+  });
 });
 
 test('流量重置记录筛选参数', async ({ page }) => {
@@ -1049,6 +1857,51 @@ test('节点通信：到期通知可设为零宽限或关闭，不提交其它�
   await expect(grace).toBeHidden();
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect.poll(saves).toEqual([{ expiry_grace_seconds: 0 }, { expiry_remove_enable: false }]);
+});
+
+test('注册试用套餐重试保留原编号和未保存的站点名称 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.route('**/config/fetch*', (r) => r.fulfill({ json: { data: {
+    site: { app_name: 'Xboard', try_out_plan_id: 1, try_out_hour: 2 },
+  } } }));
+  await page.route('**/plan/fetch*', (r) => r.fulfill({ status: 503, json: { message: '套餐暂不可用' } }), { times: 1 });
+  await page.goto('/assets/admin-next/#/settings/site');
+  await expect(page.getByText('套餐加载失败')).toBeVisible();
+  const plan = page.locator('label:has-text("注册试用") [data-part=trigger]');
+  await expect(plan).toContainText('套餐 #1');
+  await expect(plan).toBeDisabled();
+  const name = page.locator('label:has-text("站点名称") input');
+  await name.fill('测试站点');
+  await page.getByRole('button', { name: '重新加载套餐' }).click();
+  await expect(plan).toContainText('标准套餐');
+  await expect(name).toHaveValue('测试站点');
+  expect(captured.filter((c) => c.path === '/config/save')).toHaveLength(0);
+});
+
+test('三级分销保存校验比例合计和小数位，错误输入不会变成空值 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/settings/invite');
+  await page.locator('.setting-switch').filter({ hasText: '三级分销' }).locator('label.switch').click();
+  await page.locator('label:has-text("一级邀请人比例") input').fill('60.5');
+  await page.locator('label:has-text("二级邀请人比例") input').fill('30');
+  const last = page.locator('label:has-text("三级邀请人比例") input');
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  for (const [value, message] of [['oops', '非负数字'], ['9.009', '两位小数'], ['9.51', '合计不能超过']]) {
+    await last.fill(value);
+    await save.click();
+    await expect(page.locator('.settings-form [role=alert]')).toContainText(message);
+  }
+  expect(captured.filter((c) => c.path === '/config/save')).toHaveLength(0);
+  await last.fill('9.5');
+  await save.click();
+  await expect.poll(() => captured.find((c) => c.path === '/config/save')?.body).toEqual({
+    commission_distribution_enable: true, commission_distribution_l1: 60.5,
+    commission_distribution_l2: 30, commission_distribution_l3: 9.5,
+  });
+  expect(errors).toEqual([]);
 });
 
 test('系统配置：只提交改动字段，敏感字段不改不提交，0/1 开关保持数字', async ({ page }) => {
@@ -1087,6 +1940,32 @@ test('系统配置：只提交改动字段，敏感字段不改不提交，0/1 �
   expect(errors).toEqual([]);
 });
 
+test('支付手续费超出精度时保留表单，修正后才提交 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/payments');
+  await page.locator('.pay-card').filter({ hasText: '支付宝' }).getByRole('button', { name: '编辑' }).click();
+  const drawer = page.locator('.drawer');
+  await expect(drawer.locator('.secret-set')).toBeVisible();
+  const save = drawer.getByRole('button', { name: '保存' });
+  const fixed = drawer.locator('label:has-text("固定手续费") input');
+  const percent = drawer.locator('label:has-text("百分比手续费") input');
+  await fixed.fill('0.001');
+  await save.click();
+  await expect(drawer.getByText('固定手续费须为 0 至 21474836.47 元，最多两位小数')).toBeVisible();
+  await fixed.fill('0.29');
+  await percent.fill('1.005');
+  await save.click();
+  await expect(drawer.getByText('百分比手续费须为 0 至 100，最多两位小数')).toBeVisible();
+  expect(captured.some(c => c.path === '/payment/save')).toBe(false);
+  await percent.fill('1.50');
+  await save.click();
+  await expect.poll(() => captured.find(c => c.path === '/payment/save')?.body).toMatchObject({
+    handling_fee_fixed: 29, handling_fee_percent: 1.5,
+  });
+  await expect(drawer).toHaveCount(0);
+});
+
 test('支付：固定手续费元转分，编辑时密钥掩码原样发回', async ({ page }) => {
   const captured = await mockApi(page);
   await login(page);
@@ -1114,6 +1993,153 @@ test('支付：固定手续费元转分，编辑时密钥掩码原样发回', as
   });
   await page.locator('label.switch').filter({ has: page.getByRole('switch', { name: '微信支付 启用' }) }).click();
   await expect.poll(() => captured.find((c) => c.path === '/payment/show')?.body).toEqual({ id: 2 });
+});
+
+test('订阅编辑器阻止覆盖无效模板并支持单独保存 Loon @mobile', async ({ page }) => {
+  const requests = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/settings/subscribe_template');
+  const saves = () => requests.filter(r => r.path === '/config/save');
+  const select = (name: string) => page.getByRole('tab', { name, exact: true }).click();
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  await select('Sing-box');
+  const editor = page.getByRole('textbox', { name: 'Sing-box 订阅模板' });
+  await editor.fill('{"outbounds":');
+  await select('Clash');
+  await save.click();
+  await expect(editor).toBeVisible();
+  await expect(page.getByText(/JSON 格式有误/)).toBeVisible();
+  await editor.fill('{"outbounds":[]}');
+  await select('Loon');
+  const loon = page.getByRole('textbox', { name: 'Loon 订阅模板' });
+  await expect(loon).toHaveValue('[Proxy]\n{{PROXIES}}');
+  await loon.fill('[Proxy]');
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('PROXIES');
+  expect(saves()).toHaveLength(0);
+  const config = '[Proxy]\n{{PROXIES}}\n[Rule]\nFINAL,DIRECT';
+  await loon.fill(config);
+  await save.click();
+  await expect.poll(() => saves().map(r => r.body)).toEqual([{ subscribe_template_loon: config }]);
+  await expect(save).toBeDisabled();
+});
+
+test('订阅设置读取既有客户端规则，只提交实际变更 @mobile', async ({ page }) => {
+  const requests = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/settings/subscribe');
+  const rules = page.getByRole('textbox', { name: '客户端识别规则' });
+  await expect(rules).toHaveValue('sample=clashmeta');
+  await expect(page.getByText(/clashmeta、loon、singbox/)).toBeVisible();
+  await page.locator('.setting-switch').filter({ hasText: '新用户默认开启流量提醒' }).locator('label.switch').click();
+  await page.locator('.setting-switch').filter({ hasText: 'Loon 默认下发完整配置' }).locator('label.switch').click();
+  await expect(page.getByRole('switch', { name: '新用户默认开启流量提醒' })).not.toBeChecked();
+  await expect(page.getByRole('switch', { name: 'Loon 默认下发完整配置' })).toBeChecked();
+  await rules.fill('sample=clashmeta\nextra=singbox');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect.poll(() => requests.filter(r => r.path === '/config/save').map(r => r.body)).toEqual([{
+    default_remind_traffic: false, loon_full_config_enable: true, subscribe_ua_rules: 'sample=clashmeta\nextra=singbox',
+  }]);
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+});
+
+test('服务器安装、负载与绑定节点暂时无法读取时，分别提示并支持重试 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/server/machine/getToken*', r => r.fulfill({ json: { data: { token: 'mock-machine' } } }));
+  await page.route('**/server/machine/installCommand*', r => r.fulfill({ json: { data: { command: 'local install preview' } } }));
+  for (const endpoint of ['installCommand', 'nodes', 'history']) {
+    await page.route('**/server/machine/' + endpoint + '*', r => r.fulfill({
+      status: 503, json: { message: endpoint + ' 暂不可用' },
+    }), { times: 1 });
+  }
+  await page.goto('/assets/admin-next/#/machines');
+  await page.getByRole('button', { name: '更多操作' }).first().click();
+  await page.getByRole('menuitem', { name: '安装命令' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('安装命令加载失败')).toBeVisible();
+  await dialog.getByRole('button', { name: '重新加载' }).click();
+  await expect(dialog.getByText('local install preview')).toBeVisible();
+  await dialog.getByRole('button', { name: '完成' }).click();
+  await page.getByText('香港机房 A').click();
+  for (const label of ['绑定节点加载失败', '负载趋势加载失败']) {
+    await dialog.getByRole('alert').filter({ hasText: label }).getByRole('button', { name: '重新加载' }).click();
+  }
+  await expect(dialog.getByText('暂无负载记录')).toBeVisible();
+  await expect(dialog.getByText('还没有节点')).toBeVisible();
+});
+
+test('公告、礼品卡、VPS、异常用户和时间线区分加载失败和空结果 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  const cases = [
+    ['notices', 'notice/fetch', '春节活动'],
+    ['gift-cards?tab=old', 'gift-card/templates', '新人礼包'],
+    ['gift-cards?tab=codes', 'gift-card/codes', 'GCABC123'],
+    ['vps', 'vps/fetch', 'VPS 资产'],
+    ['risk', 'risk/shared', 'alice@example.com'],
+    ['user/operations?id=7', 'user/timeline', '续费 · 标准套餐 · 季付'],
+  ];
+  for (const [route, endpoint, label] of cases) {
+    const msg = endpoint + ' 暂停服务';
+    await page.route('**/' + endpoint + '*', r => r.fulfill({ status: 503, json: { message: msg } }), { times: 1 });
+    await page.goto('/assets/admin-next/#/' + route);
+    await page.getByRole('alert').filter({ hasText: msg }).getByRole('button', { name: '重新加载' }).click();
+    await expect(page.getByText(msg)).toHaveCount(0);
+    await expect(page.getByText(label, { exact: true }).first()).toBeVisible();
+  }
+});
+
+test('主题和邮件模板读取失败时可恢复，不能直接保存默认设置 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  for (const endpoint of ['theme/getThemes', 'theme/getThemeConfig', 'mail/template/list', 'mail/template/get']) {
+    await page.route('**/' + endpoint + '*', r => r.fulfill({
+      status: 503, json: { message: endpoint + ' 暂不可用' },
+    }), { times: 1 });
+  }
+  await page.goto('/assets/admin-next/#/themes');
+  await expect(page.getByText('用户端主题加载失败')).toBeVisible();
+  await page.getByRole('button', { name: '重新加载' }).click();
+  await page.getByRole('button', { name: '主题设置' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('主题设置加载失败')).toBeVisible();
+  const save = dialog.getByRole('button', { name: '保存' });
+  await expect(save).toBeDisabled();
+  expect(captured.filter((c) => c.path === '/theme/saveThemeConfig')).toHaveLength(0);
+  await dialog.getByRole('button', { name: '重新加载' }).click();
+  await expect(dialog.getByText('主题色')).toBeVisible();
+  await expect(save).toBeEnabled();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await page.goto('/assets/admin-next/#/mail-templates');
+  for (const label of ['模板列表加载失败', '模板加载失败']) {
+    await page.getByRole('alert').filter({ hasText: label }).getByRole('button', { name: '重新加载' }).click();
+  }
+  await expect(page.getByRole('textbox', { name: '模板内容' })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('支付配置读取失败不误报空列表，表单重试前不可保存 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  for (const endpoint of ['fetch', 'getPaymentMethods', 'getPaymentForm']) {
+    await page.route('**/payment/' + endpoint + '*', r => r.fulfill({
+      status: 503, json: { message: endpoint + ' 暂不可用' },
+    }), { times: 1 });
+  }
+  await page.goto('/assets/admin-next/#/payments');
+  await expect(page.getByText('支付方式加载失败')).toBeVisible();
+  await expect(page.getByText('还没有支付方式')).toHaveCount(0);
+  await page.getByRole('button', { name: '重新加载' }).click();
+  await page.locator('.pay-card').filter({ hasText: '支付宝' }).getByRole('button', { name: '编辑' }).click();
+  const dialog = page.getByRole('dialog');
+  for (const label of ['支付接口列表加载失败', '支付方式表单加载失败']) {
+    await expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled();
+    await dialog.getByRole('alert').filter({ hasText: label }).getByRole('button', { name: '重新加载' }).click();
+  }
+  await expect(dialog.locator('.secret-set')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled();
+  expect(captured.filter((c) => c.path === '/payment/save')).toHaveLength(0);
 });
 
 test('插件、主题、邮件模板：请求格式', async ({ page }) => {
@@ -1150,7 +2176,7 @@ test('插件、主题、邮件模板：请求格式', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('插件自定义管理资源：新版后台显示入口并保留插件调用链', async ({ page }) => {
+test('插件自定义管理资源：新版后台显示入口并保留插件调用链 @mobile', async ({ page }) => {
   const errors = collectErrors(page);
   await mockApi(page);
   await login(page);
@@ -1159,9 +2185,62 @@ test('插件自定义管理资源：新版后台显示入口并保留插件调�
   const card = page.locator('.plugin-list > li').filter({ hasText: 'subscription_lifecycle' });
   const manage = card.getByRole('button', { name: '管理', exact: true });
   await expect(manage).toBeVisible();
+  const dimensions = await card.locator('.plugin-actions').evaluate((container) => {
+    const buttons = Array.from(container.querySelectorAll('button'));
+    return ['管理', '配置'].map((text) => {
+      const style = getComputedStyle(buttons.find((button) => button.textContent?.trim() === text)!);
+      return [style.height, style.borderRadius, style.fontSize, style.backgroundColor];
+    });
+  });
+  expect(dimensions[0]).toEqual(dimensions[1]);
   await manage.click();
   await expect.poll(() => page.evaluate(() => (window as any).__subscriptionLifecycleTestResult?.message)).toBe('管理入口调用成功');
   expect(errors).toEqual([]);
+});
+
+test('插件资源下载失败可重试，重新筛选后入口仍然唯一 @mobile', async ({ page }) => {
+  await mockApi(page);
+  let js = 0;
+  let css = 0;
+  await page.route('**/plugin-assets/subscription_lifecycle/admin.js', (route) => ++js <= 2 ? route.abort() : route.fallback());
+  await page.route('**/plugin-assets/subscription_lifecycle/admin.css', (route) => ++css === 1 ? route.abort() : route.fallback());
+  await login(page);
+  await page.goto('/assets/admin-next/#/plugins');
+  const card = page.locator('.plugin-list > li').filter({ hasText: 'subscription_lifecycle' });
+  await expect(card.getByRole('alert')).toContainText('管理资源加载失败');
+  expect(js).toBe(2);
+  await card.getByRole('button', { name: '重新加载' }).click();
+  await expect(card.getByRole('button', { name: '管理', exact: true })).toBeVisible();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  const search = page.getByPlaceholder('搜索名称、代码或作者');
+  await search.fill('Telegram');
+  await expect(card).toHaveCount(0);
+  await search.clear();
+  await expect(card.getByRole('button', { name: '管理', exact: true })).toHaveCount(1);
+  await expect(page.locator('script[data-xboard-plugin="subscription_lifecycle"]')).toHaveCount(1);
+  await expect(page.locator('link[data-xboard-plugin-style="subscription_lifecycle"]')).toHaveCount(1);
+  expect(js).toBe(3);
+  expect(css).toBe(2);
+});
+
+test('插件列表和配置加载失败时可重试，配置加载前不能保存 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  let list = 0;
+  let config = 0;
+  await page.route('**/plugin/getPlugins', (route) => ++list === 1 ? route.abort() : route.fallback());
+  await page.route('**/plugin/config?**', (route) => ++config === 1 ? route.abort() : route.fallback());
+  await login(page);
+  await page.goto('/assets/admin-next/#/plugins');
+  await expect(page.getByText('插件列表加载失败')).toBeVisible();
+  await page.getByRole('button', { name: '重试' }).click();
+  await page.locator('.plugin-list > li').filter({ hasText: 'Telegram' }).getByRole('button', { name: '配置' }).click();
+  const drawer = page.locator('.drawer');
+  await expect(drawer.getByText('插件配置加载失败')).toBeVisible();
+  await expect(drawer.getByRole('button', { name: '保存' })).toBeDisabled();
+  await drawer.getByRole('button', { name: '重试' }).click();
+  await drawer.getByRole('button', { name: '测试连接' }).click();
+  await expect.poll(() => captured.filter((c) => c.path === '/plugin/telegram/test').length).toBe(1);
+  expect(captured.filter((c) => c.path === '/plugin/config')).toHaveLength(0);
 });
 
 test('系统状态：运行状态、失败任务、操作日志 @mobile', async ({ page }) => {
@@ -1212,6 +2291,120 @@ test('经营分析：时间段参数、KPI 对比、到期未续召回邮件发�
   await page.getByRole('button', { name: '发送', exact: true }).last().click();
   await expect.poll(() => captured.find((c) => c.path === '/user/sendMail')?.body).toMatchObject({ scope: 'selected', user_ids: [201, 202, 203, 204] });
   expect(errors).toEqual([]);
+});
+
+test('经营分析刷新全部卡片，报表失败时禁用旧数据操作并支持单独重试 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/analytics');
+  await expect(page.getByText('¥38420.00')).toBeVisible();
+  await expect(page.getByText('wang@qq.com')).toBeVisible();
+  const download = page.getByRole('button', { name: '导出 CSV' });
+  const recall = page.getByRole('button', { name: '给全部发召回邮件' });
+  await expect(download).toBeEnabled();
+  await expect(page.locator('.cohort')).toBeVisible();
+  await expect(page.locator('.funnel')).toBeVisible();
+  for (const method of ['overview', 'churn', 'retention', 'funnel', 'monthly']) {
+    await page.route('**/analytics/' + method + '*', r => r.fulfill({
+      status: 503, json: { message: method + ' 服务暂不可用' },
+    }), { times: 1 });
+  }
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect(page.getByText('到期与留存数据加载失败')).toHaveCount(2);
+  await expect(page.getByText('churn 服务暂不可用')).toBeVisible();
+  await expect(page.getByText('统计数据加载失败')).toBeVisible();
+  await expect(page.getByText('漏斗数据加载失败')).toBeVisible();
+  await expect(page.getByText('报表加载失败')).toBeVisible();
+  await expect(download).toBeDisabled();
+  await expect(recall).toBeDisabled();
+  await expect(page.getByText('wang@qq.com')).toHaveCount(0);
+  await expect(page.getByText('¥38420.00')).toHaveCount(0);
+  for (const method of ['monthly', 'retention', 'churn', 'funnel', 'overview']) {
+    await page.getByRole('alert').filter({ hasText: method + ' 服务暂不可用' }).first()
+      .getByRole('button', { name: '重新加载' }).click();
+  }
+  await expect(download).toBeEnabled();
+  await expect(recall).toBeEnabled();
+  await expect(page.getByText('¥38420.00')).toBeVisible();
+  await expect(page.getByText('wang@qq.com')).toBeVisible();
+  await expect(page.locator('.cohort')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  // Chrome also logs the five deliberately simulated HTTP failures.
+  expect(errors.filter((message) => !/^Failed to load resource:.*\b503\b/.test(message))).toEqual([]);
+});
+
+test('创建用户和批量更换套餐在套餐列表失败时可重试，保留表单 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  let offline = true;
+  await page.route('**/plan/fetch*', r => offline
+    ? r.fulfill({ status: 503, json: { message: '临时中断' } }) : r.fallback());
+  await page.goto('/assets/admin-next/#/users');
+  await page.getByRole('button', { name: '创建用户' }).click();
+  const dialog = page.getByRole('dialog');
+  const input = dialog.getByPlaceholder('账号', { exact: true });
+  const retry = dialog.getByRole('button', { name: '重新加载套餐' });
+  await input.fill('new-user');
+  await expect(dialog.getByText('继续创建将不分配套餐')).toBeVisible();
+  await retry.click();
+  await expect(retry).toBeVisible();
+  await expect(input).toHaveValue('new-user');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await page.getByRole('button', { name: '批量操作' }).click();
+  await page.getByRole('menuitem', { name: /更换套餐：全部用户/ }).click();
+  const preview = dialog.getByRole('button', { name: '预览影响人数' });
+  await expect(preview).toBeDisabled();
+  offline = false;
+  await retry.click();
+  await expect(preview).toBeEnabled();
+  await pick(dialog.getByRole('combobox').last(), '1');
+  await expect(dialog.getByText('标准套餐', { exact: true }).first()).toBeVisible();
+  expect(captured.filter(c => ['/user/generate', '/user/batchUpdate'].includes(c.path))).toHaveLength(0);
+});
+
+test('输入搜索条件后到新结果返回前不允许按旧范围批量操作 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/users');
+  const menu = page.getByRole('button', { name: '批量操作' });
+  await expect(menu).toBeEnabled();
+  let release!: () => void;
+  let requested = false;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/user/fetch', async route => {
+    requested = true;
+    await gate;
+    await route.fallback();
+  });
+  await page.getByRole('textbox', { name: '搜索邮箱' }).fill('alice');
+  await expect(menu).toBeDisabled();
+  await expect.poll(() => requested).toBe(true);
+  await expect(menu).toBeDisabled();
+  release();
+  await expect(menu).toBeEnabled();
+  await menu.click();
+  await expect(page.getByRole('menuitem', { name: /发送邮件：筛选结果/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /全部用户/ })).toHaveCount(0);
+  expect(captured.filter(c => c.path === '/user/fetch').at(-1)?.body.filter).toEqual([{ id: 'email', value: 'alice' }]);
+});
+
+test('高级筛选中未填的条件不能被静默丢弃 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/users');
+  await page.getByRole('button', { name: '高级筛选' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox').first().fill('alice');
+  await dialog.getByRole('button', { name: '添加条件' }).click();
+  await dialog.getByRole('button', { name: '应用筛选' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('请补全筛选条件');
+  await expect(page).not.toHaveURL(/adv=/);
+  await dialog.getByRole('button', { name: '删除条件' }).last().click();
+  await dialog.getByRole('button', { name: '应用筛选' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => captured.filter(c => c.path === '/user/fetch').at(-1)?.body.filter)
+    .toEqual([{ id: 'email', value: 'alice' }]);
 });
 
 test('用户批量操作：延长到期、更换套餐的请求格式', async ({ page }) => {
@@ -1301,6 +2494,36 @@ test('节点趋势、告警中心与仪表盘告警横幅 @mobile', async ({ pag
   await expect(page.getByText('3 小时 5 分')).toBeVisible();
   await expect(page.getByText('同主节点')).toBeVisible();
 
+  expect(errors).toEqual([]);
+});
+
+test('节点趋势刷新失败时提示重试，不继续用旧数据冒充刷新结果 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/server-trend');
+  const online = page.locator('.kpi-mini').filter({ hasText: '当前在线' });
+  await expect(online).toBeVisible();
+  await page.route('**/server/trend/overview*', (r) => r.fulfill({ status: 503, json: { message: '请稍后重试' } }), { times: 1 });
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect(page.getByText('节点趋势加载失败')).toBeVisible();
+  await expect(online).toHaveCount(0);
+  await page.getByRole('button', { name: '重新加载', exact: true }).click();
+  await expect(online).toBeVisible();
+});
+
+test('节点趋势兼容字符串计数和缺失的采样数组 @mobile', async ({ page }) => {
+  const errors = collectErrors(page);
+  await mockApi(page);
+  await login(page);
+  const trend = serverTrend();
+  await page.route('**/server/trend/overview*', (r) => r.fulfill({ json: { data: { ...trend, nodes: [
+    { ...trend.nodes[0], online: '12', u: '512', d: '512', transfer_enable: '2048', online_24h: ['12'], traffic_14d: null },
+    { ...trend.nodes[1], online: '6', online_24h: null, is_online: '0', traffic_14d: null },
+  ] } } }));
+  await page.goto('/assets/admin-next/#/server-trend');
+  await expect(page.locator('.kpi-mini').filter({ hasText: '当前在线' }).locator('b')).toHaveText('18');
+  await expect(page.locator('.kpi-mini').filter({ hasText: '正在掉线' }).locator('b')).toHaveText('1');
+  await expect(page.locator('.limit-cell').first()).toContainText('1.0 KB / 2 KB · 50%');
   expect(errors).toEqual([]);
 });
 

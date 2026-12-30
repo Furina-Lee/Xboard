@@ -44,7 +44,7 @@ class SampleServerOnline extends Command
         foreach (array_chunk($heartbeats, 200) as $chunk) {
             DB::table('v2_server_monitor')->upsert($chunk, ['server_id'], ['last_check_at']);
         }
-        DB::table('v2_server_monitor')->whereIntegerNotInRaw('server_id', array_keys($heartbeats))->delete();
+        DB::table('v2_server_monitor')->whereIntegerNotInRaw('server_id', collect($heartbeats)->keys())->delete();
 
         foreach (array_chunk($rows, 200) as $chunk) {
             ServerOnlineLog::upsert($chunk, ['server_id', 'recorded_at'], ['online', 'is_online']);

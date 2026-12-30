@@ -87,6 +87,26 @@ class UserBatchAndRiskTest extends TestCase
         }
     }
 
+    public function test_batch_plan_preview_finds_a_missing_group_and_skips_already_matching_users(): void
+    {
+        $path = $this->login() . '/user/batchUpdate';
+        $plan = Plan::create(['name' => 'Same', 'group_id' => 7, 'transfer_enable' => 10, 'prices' => ['monthly' => 2]]);
+        $expiry = time() + 300;
+        $missing = $this->user(['plan_id' => $plan->id, 'group_id' => null, 'transfer_enable' => 5678, 'expired_at' => $expiry]);
+        $matching = $this->user(['plan_id' => $plan->id, 'group_id' => 7]);
+        $params = ['scope' => 'selected', 'action' => 'set_plan', 'plan_id' => $plan->id, 'user_ids' => [$missing->id, $matching->id]];
+        $preview = $this->postJson($path, $params)->assertOk()->assertJsonPath('data.matched', 1);
+        $this->postJson($path, $params + ['confirmation' => $preview->json('data.confirmation')])
+            ->assertOk()->assertJsonPath('data.updated', 1);
+        $missing->refresh();
+        $this->assertSame(7, $missing->group_id);
+        $this->assertSame(5678, $missing->transfer_enable);
+        $this->assertSame($expiry, $missing->expired_at);
+        $this->postJson($path, $params)->assertOk()->assertJsonPath('data.matched', 0);
+        $plan->update(['group_id' => null]);
+        $this->postJson($path, $params)->assertOk()->assertJsonPath('data.matched', 2);
+    }
+
     public function test_device_report_keeps_only_peak_counts_and_tolerates_a_failed_cache_write(): void
     {
         admin_setting(['experimental_features' => 0]);

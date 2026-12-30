@@ -39,7 +39,7 @@ export default function TrafficResetPage() {
 
   const filters = useMemo(() => ({ user_email: q.trim(), reset_type: type, trigger_source: source, start_date: start, end_date: end }), [q, type, source, start, end]);
   const params = { ...filters, page, per_page: pageSize };
-  const { data, loading } = useAsync((signal) => api.get<PagedWithMeta<TrafficResetLog>>('/traffic-reset/logs', { params, signal }), [JSON.stringify(params)]);
+  const { data, loading, error: listError, reload } = useAsync((signal) => api.get<PagedWithMeta<TrafficResetLog>>('/traffic-reset/logs', { params, signal }), [JSON.stringify(params)]);
   const stats = useAsync((signal) => api.get<{ data: { total_resets: number; auto_resets: number; manual_resets: number; cron_resets: number } }>('/traffic-reset/stats', { params: { days: 30 }, signal }).then((r) => r.data), []);
   const rows = data?.data ?? [];
 
@@ -137,6 +137,8 @@ export default function TrafficResetPage() {
           rows={rows}
           rowKey={(r) => r.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           empty={<Empty title={filtered ? '没有匹配的记录' : '还没有重置记录'} icon={<RotateCcw size={22} />} />}
         />
         <Pagination page={page} pageSize={pageSize} total={data?.pagination.total ?? 0} onChange={(p, sz) => { setPage(p); setPageSize(sz); }} />

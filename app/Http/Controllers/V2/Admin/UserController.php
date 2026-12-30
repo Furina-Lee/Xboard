@@ -6,11 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\UserGenerate;
 use App\Http\Requests\Admin\UserSendMail;
 use App\Http\Requests\Admin\UserUpdate;
+use App\Jobs\NodeGroupSyncJob;
 use App\Jobs\SendEmailJob;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\AuthService;
-use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Traits\QueryOperators;
@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Validation\ValidationException;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -80,67 +81,50 @@ class UserController extends Controller
     // Build one filter query condition.
     private function buildFilterQuery(Builder|QueryBuilder $query, string $field, mixed $value): void
     {
-        // 处理关联查询
         if (str_contains($field, '.')) {
-            if (!method_exists($query, 'whereHas')) {
-                return;
+            if (!$query instanceof Builder) {
+                throw ValidationException::withMessages(['filter' => '当前列表不支持关联筛选。']);
             }
-            [$relation, $relationField] = explode('.', $field);
-            $query->whereHas($relation, function ($q) use ($relationField, $value) {
-                if (is_array($value)) {
-                    $values = $relationField === 'email'
-                        ? array_map(static fn ($value) => User::normalizeEmail((string) $value), $value)
-                        : $value;
-                    $q->whereIn($relationField, $values);
-                } elseif (is_string($value) && str_contains($value, ':')) {
-                    [$operator, $filterValue] = explode(':', $value, 2);
-                    if ($relationField === 'email') {
-                        $filterValue = User::normalizeEmail($filterValue);
-                    }
-                    $this->applyQueryCondition($q, $relationField, $operator, $filterValue);
-                } else {
-                    $filterValue = $relationField === 'email' ? User::normalizeEmail((string) $value) : $value;
-                    $q->where($relationField, 'like', "%{$filterValue}%");
-                }
+            [$relation, $relatedField] = explode('.', $field, 2);
+            $query->whereHas($relation, function (Builder $related) use ($relatedField, $value) {
+                $this->buildFilterQuery($related, $relatedField, $value);
             });
             return;
         }
 
-        // 处理数组值的 'in' 操作
         if (is_array($value)) {
             $values = $field === 'email'
-                ? array_map(static fn ($value) => User::normalizeEmail((string) $value), $value)
+                ? array_map(static fn ($v) => User::normalizeEmail((string) $v), $value)
                 : $value;
             $query->whereIn($field === 'group_ids' ? 'group_id' : $field, $values);
             return;
         }
 
-        // 处理基于运算符的过滤
-        if (!is_string($value) || !str_contains($value, ':')) {
-            $filterValue = $field === 'email' ? User::normalizeEmail((string) $value) : $value;
-            $query->where($field, 'like', "%{$filterValue}%");
+        // A colon in an IPv6 prefix or note is part of the search text.
+        $operator = 'like';
+        if (is_string($value) && preg_match('/\A(eq|gt|gte|lt|lte|like|notlike|null|notnull):(.*)\z/is', $value, $parts)) {
+            $operator = strtolower($parts[1]);
+            $value = $parts[2];
+        }
+        if ($field === 'email') {
+            $value = User::normalizeEmail((string) $value);
+        }
+        if ($operator === 'like' || $operator === 'notlike') {
+            // The admin filter says “contains”. Match underscore and percent
+            // literally, including in the CSV and bulk actions using this filter.
+            $grammar = ($query instanceof Builder ? $query->getQuery() : $query)->getGrammar();
+            $column = $grammar->wrap($field);
+            $comparison = $operator === 'like' ? 'LIKE' : 'NOT LIKE';
+            $text = strtr((string) $value, ['!' => '!!', '%' => '!%', '_' => '!_']);
+            $query->whereRaw("$column $comparison ? ESCAPE '!'", ['%' . $text . '%']);
             return;
         }
 
-        [$operator, $filterValue] = explode(':', $value, 2);
-        if ($field === 'email') {
-            $filterValue = User::normalizeEmail($filterValue);
+        if (is_numeric($value) && !in_array($field, ['email', 'register_ip', 'uuid', 'token', 'remarks'], true)) {
+            $value = str_contains((string) $value, '.') ? (float) $value : (int) $value;
         }
-
-        // 转换数字字符串为适当的类型
-        if (is_numeric($filterValue)) {
-            $filterValue = strpos($filterValue, '.') !== false
-                ? (float) $filterValue
-                : (int) $filterValue;
-        }
-
-        // 处理计算字段
-        $queryField = match ($field) {
-            'total_used' => DB::raw('(u + d)'),
-            default => $field
-        };
-
-        $this->applyQueryCondition($query, $queryField, $operator, $filterValue);
+        $column = $field === 'total_used' ? DB::raw('(u + d)') : $field;
+        $this->applyQueryCondition($query, $column, $operator, $value);
     }
 
     // Apply sorting rules to the query builder.
@@ -165,6 +149,17 @@ class UserController extends Controller
 
         $hasSelection = is_array($userIds) && count(array_filter($userIds, static fn($v) => is_numeric($v))) > 0;
         $hasFilter = $request->has('filter') && !empty($request->input('filter'));
+
+        if ($scope !== null && !in_array($scope, ['selected', 'filtered', 'all'], true)) {
+            throw ValidationException::withMessages(['scope' => '请选择有效的操作范围。']);
+        }
+        if ($scope === 'filtered') {
+            $request->validate([
+                'filter' => 'required|array|min:1',
+                'filter.*.id' => 'required|string',
+                'filter.*.value' => 'required',
+            ], ['filter.required' => '筛选条件为空，请重新选择操作范围。']);
+        }
 
         if (!in_array($scope, ['selected', 'filtered', 'all'], true)) {
             if ($hasSelection) {
@@ -234,7 +229,10 @@ class UserController extends Controller
         ], [
             'id.required' => '用户ID不能为空'
         ]);
-        $user = User::find($request->input('id'))->load('invite_user');
+        $user = User::with('invite_user')->find($request->input('id'));
+        if (!$user) {
+            return $this->fail([400202, '用户不存在']);
+        }
         $user = HookManager::filter('admin.user.detail', $user, $request);
         return $this->success($user);
     }
@@ -246,15 +244,23 @@ class UserController extends Controller
             'invite_user_id' => 'nullable|integer|different:id|exists:App\\Models\\User,id',
         ]);
         $parent = $data['invite_user_id'] ?? null;
-        $visited = [(int) $data['id']];
-        for ($cursor = $parent; $cursor; $cursor = User::find($cursor)?->invite_user_id) {
-            if (in_array((int) $cursor, $visited, true)) {
-                return $this->fail([422, '邀请关系不能形成循环']);
-            }
-            $visited[] = (int) $cursor;
+        if ($this->hasInviteLoop((int) $data['id'], $parent)) {
+            return $this->fail([422, '邀请关系不能形成循环']);
         }
         User::findOrFail($data['id'])->update(['invite_user_id' => $parent]);
         return $this->success(true);
+    }
+
+    private function hasInviteLoop(int $userId, ?int $parent): bool
+    {
+        $visited = [$userId => true];
+        for ($cursor = $parent; $cursor; $cursor = User::whereKey($cursor)->value('invite_user_id')) {
+            if (isset($visited[$cursor])) {
+                return true;
+            }
+            $visited[$cursor] = true;
+        }
+        return false;
     }
 
     public function update(UserUpdate $request)
@@ -285,12 +291,21 @@ class UserController extends Controller
                 return $this->fail([400202, '订阅计划不存在']);
             }
             $params['group_id'] = $plan->group_id;
+        } elseif (array_key_exists('plan_id', $params) && $user->plan_id !== null) {
+            $params['group_id'] = null;
         }
-        // 处理邀请用户
-        if ($request->input('invite_user_email') && $inviteUser = User::byEmail($request->input('invite_user_email'))->first()) {
-            $params['invite_user_id'] = $inviteUser->id;
-        } else {
-            $params['invite_user_id'] = null;
+        // 局部更新时，只有明确提交空值才解除邀请关系。
+        if (array_key_exists('invite_user_email', $params)) {
+            $email = $params['invite_user_email'];
+            unset($params['invite_user_email']);
+            $parent = $email ? User::byEmail($email)->value('id') : null;
+            if ($email && !$parent) {
+                return $this->fail([422, '邀请人邮箱不存在']);
+            }
+            if ($this->hasInviteLoop($user->id, $parent)) {
+                return $this->fail([422, '邀请关系不能形成循环']);
+            }
+            $params['invite_user_id'] = $parent;
         }
 
         if (isset($params['banned']) && (int) $params['banned'] === 1) {
@@ -298,10 +313,10 @@ class UserController extends Controller
             $authService->removeAllSessions();
         }
         if (isset($params['balance'])) {
-            $params['balance'] = $params['balance'] * 100;
+            $params['balance'] = (int) round($params['balance'] * 100);
         }
         if (isset($params['commission_balance'])) {
-            $params['commission_balance'] = $params['commission_balance'] * 100;
+            $params['commission_balance'] = (int) round($params['commission_balance'] * 100);
         }
 
         $params = HookManager::filter('admin.user.update.params', $params, $request, $user);
@@ -331,9 +346,6 @@ class UserController extends Controller
     // Export users to CSV.
     public function dumpCSV(Request $request)
     {
-        ini_set('memory_limit', '-1');
-        gc_enable(); // 启用垃圾回收
-
         $scopeInfo = $this->resolveScope($request);
         $scope = $scopeInfo['scope'];
         $userIds = $scopeInfo['user_ids'];
@@ -424,71 +436,53 @@ class UserController extends Controller
 
     public function generate(UserGenerate $request)
     {
-        if ($request->input('email_prefix')) {
-            // If generate_count is specified with email_prefix, generate multiple users with incremented emails
-            if ($request->input('generate_count')) {
-                return $this->multiGenerateWithPrefix($request);
-            }
-            
-            // Single user generation with email_prefix
-            $email = User::normalizeEmail($request->input('email_prefix') . '@' . $request->input('email_suffix'));
+        $count = (int) $request->input('generate_count', 0);
+        $prefix = $request->input('email_prefix');
+        $emails = [];
+        for ($i = 1; $i <= max(1, $count); ++$i) {
+            $local = $request->filled('email_prefix')
+                ? $prefix . ($count ? '_' . $i : '')
+                : Helper::randomChar(6);
+            $emails[] = User::normalizeEmail($local . '@' . $request->input('email_suffix'));
+        }
 
-            if (User::byEmail($email)->exists()) {
-                return $this->fail([400201, '邮箱已存在于系统中']);
-            }
+        $existing = User::whereIn('email', $emails)->value('email');
+        if ($existing !== null) {
+            return $this->fail([400201, $count ? '邮箱 ' . $existing . ' 已存在于系统中' : '邮箱已存在于系统中']);
+        }
 
-            $userService = app(UserService::class);
-            $user = $userService->createUser([
-                'email' => $email,
-                'password' => $request->input('password') ?? $email,
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ]);
+        $userService = app(UserService::class);
+        // Omitted on older forms. Explicit null in the admin form means no subscription.
+        $allowTrial = !$request->has('plan_id');
+        try {
+            $users = DB::transaction(function () use ($emails, $request, $userService, $allowTrial) {
+                $users = [];
+                foreach ($emails as $email) {
+                    $user = $userService->createUser([
+                        'email' => $email,
+                        'password' => $request->input('password') ?? $email,
+                        'plan_id' => $request->input('plan_id'),
+                        'expired_at' => $request->input('expired_at'),
+                    ], $allowTrial);
+                    if (!$user->save()) {
+                        throw new \RuntimeException('生成失败');
+                    }
+                    $users[] = $user;
+                }
+                return $users;
+            });
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+            return $this->fail([400201, '邮箱已存在于系统中']);
+        } catch (\Exception $e) {
+            return $this->fail([500, '生成失败']);
+        }
 
-            if (!$user->save()) {
-                return $this->fail([500, '生成失败']);
-            }
+        if (!$count) {
             return $this->success(true);
         }
 
-        if ($request->input('generate_count')) {
-            return $this->multiGenerate($request);
-        }
-    }
-
-    private function multiGenerate(Request $request)
-    {
-        $userService = app(UserService::class);
-        $usersData = [];
-
-        for ($i = 0; $i < $request->input('generate_count'); $i++) {
-            $email = User::normalizeEmail(Helper::randomChar(6) . '@' . $request->input('email_suffix'));
-            $usersData[] = [
-                'email' => $email,
-                'password' => $request->input('password') ?? $email,
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ];
-        }
-
-
-
-        try {
-            DB::beginTransaction();
-            $users = [];
-            foreach ($usersData as $userData) {
-                $user = $userService->createUser($userData);
-                $user->save();
-                $users[] = $user;
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return $this->fail([500, '生成失败']);
-        }
-
         // 判断是否导出 CSV
-        if ($request->input('download_csv')) {
+        if ($request->boolean('download_csv')) {
             $headers = [
                 'Content-Type' => 'text/csv',
                 'Content-Disposition' => 'attachment; filename="users.csv"',
@@ -497,88 +491,6 @@ class UserController extends Controller
                 $handle = fopen('php://output', 'w');
                 fputcsv($handle, ['账号', '密码', '过期时间', 'UUID', '创建时间', '订阅地址']);
                 foreach ($users as $user) {
-                    $user = $user->refresh();
-                    $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
-                    $createDate = date('Y-m-d H:i:s', $user['created_at']);
-                    $password = $request->input('password') ?? $user['email'];
-                    $subscribeUrl = Helper::getSubscribeUrl($user['token']);
-                    fputcsv($handle, [$user['email'], $password, $expireDate, $user['uuid'], $createDate, $subscribeUrl]);
-                }
-                fclose($handle);
-            };
-            return response()->streamDownload($callback, 'users.csv', $headers);
-        }
-
-        // 默认返回 JSON
-        $data = collect($users)->map(function ($user) use ($request) {
-            return [
-                'email' => $user['email'],
-                'password' => $request->input('password') ?? $user['email'],
-                'expired_at' => $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']),
-                'uuid' => $user['uuid'],
-                'created_at' => date('Y-m-d H:i:s', $user['created_at']),
-                'subscribe_url' => Helper::getSubscribeUrl($user['token']),
-            ];
-        });
-        return response()->json([
-            'code' => 0,
-            'message' => '批量生成成功',
-            'data' => $data,
-        ]);
-    }
-
-    private function multiGenerateWithPrefix(Request $request)
-    {
-        $userService = app(UserService::class);
-        $usersData = [];
-        $emailPrefix = $request->input('email_prefix');
-        $emailSuffix = $request->input('email_suffix');
-        $generateCount = $request->input('generate_count');
-
-        // Check if any of the emails with prefix already exist
-        for ($i = 1; $i <= $generateCount; $i++) {
-            $email = User::normalizeEmail($emailPrefix . '_' . $i . '@' . $emailSuffix);
-            if (User::byEmail($email)->exists()) {
-                return $this->fail([400201, '邮箱 ' . $email . ' 已存在于系统中']);
-            }
-        }
-
-        // Generate user data for batch creation
-        for ($i = 1; $i <= $generateCount; $i++) {
-            $email = User::normalizeEmail($emailPrefix . '_' . $i . '@' . $emailSuffix);
-            $usersData[] = [
-                'email' => $email,
-                'password' => $request->input('password') ?? $email,
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ];
-        }
-
-        try {
-            DB::beginTransaction();
-            $users = [];
-            foreach ($usersData as $userData) {
-                $user = $userService->createUser($userData);
-                $user->save();
-                $users[] = $user;
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return $this->fail([500, '生成失败']);
-        }
-
-        // 判断是否导出 CSV
-        if ($request->input('download_csv')) {
-            $headers = [
-                'Content-Type' => 'text/csv',
-                'Content-Disposition' => 'attachment; filename="users.csv"',
-            ];
-            $callback = function () use ($users, $request) {
-                $handle = fopen('php://output', 'w');
-                fputcsv($handle, ['账号', '密码', '过期时间', 'UUID', '创建时间', '订阅地址']);
-                foreach ($users as $user) {
-                    $user = $user->refresh();
                     $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
                     $createDate = date('Y-m-d H:i:s', $user['created_at']);
                     $password = $request->input('password') ?? $user['email'];
@@ -621,17 +533,12 @@ class UserController extends Controller
             }
         }
 
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-
         $builder = User::query()
             ->with('plan:id,name')
             ->orderBy('id', 'desc');
 
         if ($scope === 'filtered') {
-            // filtered: apply filters/sort
-            $builder->orderBy($sort, $sortType);
-            $this->applyFiltersAndSorts($request, $builder);
+            $this->applyFilters($request, $builder);
         } elseif ($scope === 'selected') {
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
@@ -639,7 +546,7 @@ class UserController extends Controller
         $subject = $request->input('subject');
         $content = $request->input('content');
         $appName = admin_setting('app_name', 'XBoard');
-        $appUrl = admin_setting('app_url');
+        $appUrl = url('/');
 
         $chunkSize = 1000;
 
@@ -652,11 +559,11 @@ class UserController extends Controller
                     'user.id' => $user->id,
                     'user.email' => $user->email,
                     'user.uuid' => $user->uuid,
-                    'user.plan_name' => $user->plan?->name ?? '',
+                    'user.plan_name' => $user->plan->name ?? '',
                     'user.expired_at' => $user->expired_at ? date('Y-m-d H:i:s', $user->expired_at) : '',
                     'user.transfer_enable' => (int) ($user->transfer_enable ?? 0),
-                    'user.transfer_used' => (int) (($user->u ?? 0) + ($user->d ?? 0)),
-                    'user.transfer_left' => (int) (($user->transfer_enable ?? 0) - (($user->u ?? 0) + ($user->d ?? 0))),
+                    'user.transfer_used' => $user->getTotalUsedTraffic(),
+                    'user.transfer_left' => $user->getRemainingTraffic(),
                 ];
 
                 $templateValue = [
@@ -691,33 +598,37 @@ class UserController extends Controller
             }
         }
 
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-
-        $builder = User::query()->orderBy('id', 'desc');
+        // Keep the same population as batch unban. The staff and administrator
+        // exclusions apply to the entire filter, including its OR conditions.
+        $builder = User::query()->where('is_admin', 0)->where('is_staff', 0);
 
         if ($scope === 'filtered') {
-            // filtered: keep current semantics
-            $builder->orderBy($sort, $sortType);
-            $this->applyFiltersAndSorts($request, $builder);
+            $builder->where(function ($query) use ($request) {
+                $this->applyFilters($request, $query);
+            });
         } elseif ($scope === 'selected') {
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
 
         try {
             DB::transaction(function () use ($builder): void {
-                $ids = (clone $builder)->reorder()->lockForUpdate()->pluck('id');
-                $builder->update(['banned' => 1]);
-                foreach ($ids->chunk(500) as $chunk) {
+                $members = $builder->orderBy('id')->lockForUpdate()->pluck('group_id', 'id');
+                if ($members->isEmpty()) {
+                    throw ValidationException::withMessages(['scope' => '所选范围内没有可封禁的普通用户。']);
+                }
+                foreach ($members->keys()->chunk(500) as $chunk) {
+                    User::whereKey($chunk->all())->update(['banned' => 1]);
                     \Laravel\Sanctum\PersonalAccessToken::where('tokenable_type', (new User())->getMorphClass())
                         ->whereIn('tokenable_id', $chunk)->delete();
                 }
+                NodeGroupSyncJob::schedule($members);
             });
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '处理失败']);
         }
-        // Full refresh not implemented.
         return $this->success(true);
     }
 

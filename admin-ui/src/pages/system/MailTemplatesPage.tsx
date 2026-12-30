@@ -4,7 +4,7 @@ import { api, getSettings } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { formatDate } from '../../lib/format';
 import type { MailTemplateDetail, MailTemplateSummary } from '../../lib/types';
-import { Button, Card, Empty, Field, Input, PageHeader, Segmented, Spinner } from '../../components/ui';
+import { Button, Card, Field, Input, LoadFailure, PageHeader, Segmented, Spinner } from '../../components/ui';
 import { Modal, useFeedback } from '../../components/feedback';
 
 const VAR_DESC: Record<string, [string, string]> = {
@@ -38,6 +38,7 @@ function TestModal({ name, onClose }: { name: string; onClose: () => void }) {
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const send = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await api.post('/mail/template/test', { name, ...(email.trim() ? { email: email.trim() } : {}) });
@@ -50,8 +51,8 @@ function TestModal({ name, onClose }: { name: string; onClose: () => void }) {
     }
   };
   return (
-    <Modal open title="发送测试邮件" subtitle="用示例数据渲染当前已保存的模板" onClose={onClose} width={460}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" icon={<Send size={15} />} loading={busy} onClick={send}>发送</Button></>}
+    <Modal submitting={busy} open title="发送测试邮件" subtitle="用示例数据渲染当前已保存的模板" onClose={onClose} width={460}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" icon={<Send size={15} />} loading={busy} onClick={send}>发送</Button></>}
     >
       <form onSubmit={(e) => { e.preventDefault(); send(); }}>
         <Field label="收件邮箱" hint="留空则发到当前管理员邮箱">
@@ -64,7 +65,7 @@ function TestModal({ name, onClose }: { name: string; onClose: () => void }) {
 
 function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged: () => void; onDirty: (d: boolean) => void }) {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: MailTemplateDetail }>('/mail/template/get', { params: { name }, signal }).then((r) => r.data), [name]);
+  const { data, loading, error: loadError, reload } = useAsync((signal) => api.get<{ data: MailTemplateDetail }>('/mail/template/get', { params: { name }, signal }).then((r) => r.data), [name]);
   const [subject, setSubject] = useState('');
   const [content, setContent] = useState('');
   const [view, setView] = useState<'split' | 'code' | 'preview'>('split');
@@ -96,6 +97,7 @@ function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged:
   };
 
   const save = async () => {
+    if (busy || loading || loadError) return;
     if (!subject.trim()) return setError('请填写邮件主题');
     if (missing.length) return setError(`模板缺少必须的占位符：${missing.map((v) => `{{${v}}}`).join('、')}`);
     setBusy(true);
@@ -113,8 +115,10 @@ function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged:
   };
 
   const reset = async () => {
+    if (busy || loading || loadError) return;
     const ok = await fb.confirm({ title: '恢复默认模板？', description: '自定义的内容会被删除，恢复为系统默认模板。', confirmText: '恢复默认', danger: true });
     if (!ok) return;
+    setBusy(true);
     try {
       await api.post('/mail/template/reset', { name });
       fb.success('已恢复默认模板');
@@ -122,11 +126,13 @@ function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged:
       onChanged();
     } catch (e) {
       fb.error(e);
+    } finally {
+      setBusy(false);
     }
   };
 
-  if (loading && !data) return <Spinner />;
-  if (!data) return <Empty title="模板加载失败" action={<Button onClick={reload}>重试</Button>} />;
+  if (loading) return <Spinner />;
+  if (loadError || !data) return <LoadFailure title="模板加载失败" error={loadError} onRetry={reload} />;
   const vars = [...data.required_vars, ...data.optional_vars];
 
   return (
@@ -137,8 +143,8 @@ function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged:
           <span className="small muted">{data.customized ? '已自定义，覆盖系统默认模板' : '正在使用系统默认模板，保存后即覆盖'}</span>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {data.customized && <Button size="sm" variant="ghost" icon={<RotateCcw size={14} />} onClick={reset}>恢复默认</Button>}
-          <Button size="sm" icon={<Send size={14} />} disabled={dirty} title={dirty ? '请先保存修改' : undefined} onClick={() => setTesting(true)}>发送测试</Button>
+          {data.customized && <Button size="sm" variant="ghost" icon={<RotateCcw size={14} />} disabled={busy} onClick={reset}>恢复默认</Button>}
+          <Button size="sm" icon={<Send size={14} />} disabled={dirty || busy} title={dirty ? '请先保存修改' : undefined} onClick={() => setTesting(true)}>发送测试</Button>
           <Button size="sm" variant="primary" icon={<Save size={14} />} loading={busy} disabled={!dirty} onClick={save}>保存</Button>
         </div>
       </div>
@@ -178,7 +184,7 @@ function TemplateEditor({ name, onChanged, onDirty }: { name: string; onChanged:
 
 export default function MailTemplatesPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: MailTemplateSummary[] }>('/mail/template/list', { signal }).then((r) => r.data ?? []), []);
+  const { data, loading, error: loadError, reload } = useAsync((signal) => api.get<{ data: MailTemplateSummary[] }>('/mail/template/list', { signal }).then((r) => r.data ?? []), []);
   const list = data ?? [];
   const [active, setActive] = useState<string>('verify');
   const [dirty, setDirty] = useState(false);
@@ -196,7 +202,7 @@ export default function MailTemplatesPage() {
       <div className="split-layout mail-layout">
         <Card padded={false}>
           <div className="category-head">模板</div>
-          {loading && !data ? <Spinner /> : (
+          {loading && !data ? <Spinner /> : loadError ? <LoadFailure title="模板列表加载失败" error={loadError} onRetry={reload} /> : (
             <ul className="category-list">
               {list.map((t) => (
                 <li key={t.name}>

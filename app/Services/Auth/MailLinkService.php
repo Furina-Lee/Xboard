@@ -40,13 +40,7 @@ class MailLinkService
         Cache::put(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email), time(), 60);
 
         $redirectUrl = '/#/login?verify=' . $code . '&redirect=' . ($redirect ? $redirect : 'dashboard');
-        if (admin_setting('app_url')) {
-            $link = admin_setting('app_url') . $redirectUrl;
-        } else {
-            $link = url($redirectUrl);
-        }
-
-        $this->sendMailLinkEmail($user, $link);
+        $this->sendMailLinkEmail($user, url('/') . $redirectUrl);
 
         return [true, true];
     }
@@ -69,7 +63,7 @@ class MailLinkService
             'template_value' => [
                 'name' => admin_setting('app_name', 'XBoard'),
                 'link' => $link,
-                'url' => admin_setting('app_url')
+                'url' => url('/')
             ]
         ]);
     }

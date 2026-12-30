@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import { NavLink, useLocation, useNavigationType } from 'react-router-dom';
 import { ArrowLeftRight, Check, ChevronRight, ExternalLink, LogOut, Menu as MenuIcon, Palette, Search, X } from 'lucide-react';
 import { buildNav, legacyUrl } from '../nav';
@@ -8,7 +8,7 @@ import { THEMES, useTheme } from '../lib/theme';
 import { classNames } from '../lib/format';
 import { Avatar, Menu } from './ui';
 import { CommandPalette } from './CommandPalette';
-import { useOverlay } from '../lib/overlay';
+import { syncOverlayPosition, useOverlay } from '../lib/overlay';
 import { MobileTabBar } from './MobileTabBar';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -22,6 +22,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const settings = getSettings();
   const nav = useMemo(() => buildNav(), []);
 
+  useLayoutEffect(syncOverlayPosition, [location]);
   useEffect(() => setMobileOpen(false), [location.pathname]);
   // 手机上的侧边菜单也是浮层：返回键关闭菜单而不是离开页面
   useOverlay(mobileOpen, () => setMobileOpen(false));

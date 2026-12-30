@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
-use Dflydev\DotAccessData\Data;
+use App\Exceptions\ApiException;
+use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -52,6 +54,7 @@ class GiftCardTemplate extends Model
     ];
 
     protected $casts = [
+        'type' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'conditions' => 'array',
@@ -114,15 +117,53 @@ class GiftCardTemplate extends Model
     }
 
     /**
+     * Include every possible draw so a bad prize cannot fail only some redemptions.
+     *
+     * @return list<int>
+     */
+    public function rewardPlanIds(): array
+    {
+        $rewards = $this->rewards;
+        $ids = [];
+        if ($this->type === self::TYPE_PLAN || isset($rewards['plan_id'])) {
+            $ids[] = (int) filter_var($rewards['plan_id'] ?? null, FILTER_VALIDATE_INT);
+        }
+        if ($this->type === self::TYPE_MYSTERY) {
+            foreach ((array) ($rewards['random_rewards'] ?? []) as $draw) {
+                if (isset($draw['plan_id'])) {
+                    $ids[] = (int) filter_var($draw['plan_id'], FILTER_VALIDATE_INT);
+                }
+            }
+        }
+        return array_values(array_unique($ids));
+    }
+
+    public function hasValidRewardPlans(): bool
+    {
+        $ids = $this->rewardPlanIds();
+        // Lock the actual rows while issuing a batch. An aggregate count cannot lock rows in PostgreSQL.
+        return !$ids || array_diff($ids, Plan::whereKey($ids)->sharedLock()->pluck('id')->all()) === [];
+    }
+
+    /**
      * 检查用户是否满足使用条件
      */
     public function checkUserConditions(User $user): bool
     {
         switch ($this->type) {
             case self::TYPE_GENERAL:
-                $rewards = $this->rewards ?? [];
-                if (isset($rewards['transfer_enable']) || isset($rewards['expire_days']) || isset($rewards['reset_package'])) {
-                    if (!$user->plan_id) {
+                if (!$this->canReceive($user, $this->rewards ?? [])) {
+                    return false;
+                }
+                break;
+            case self::TYPE_MYSTERY:
+                // Check the whole pool before drawing. Skipping individual outcomes would change the odds.
+                $pool = $this->rewards['random_rewards'] ?? null;
+                if (!is_array($pool) || !$pool) {
+                    return false;
+                }
+                foreach ($pool as $reward) {
+                    if (!is_array($reward) || !$this->canReceive($user, $reward)) {
                         return false;
                     }
                 }
@@ -153,10 +194,11 @@ class GiftCardTemplate extends Model
         }
 
         // 检查允许的套餐
-        if (isset($conditions['allowed_plans']) && $user->plan_id) {
-            if (!in_array($user->plan_id, $conditions['allowed_plans'])) {
-                return false;
-            }
+        if (!empty($conditions['allowed_plans']) && !in_array($user->plan_id, (array) $conditions['allowed_plans'])) {
+            return false;
+        }
+        if ($user->plan_id && in_array($user->plan_id, (array) ($conditions['disallowed_plans'] ?? []))) {
+            return false;
         }
 
         // 检查是否需要邀请人
@@ -169,27 +211,69 @@ class GiftCardTemplate extends Model
         return true;
     }
 
+    private function canReceive(User $user, array $reward): bool
+    {
+        if (!$user->plan_id && empty($reward['plan_id']) && (
+            ($reward['transfer_enable'] ?? 0) > 0 || ($reward['expire_days'] ?? 0) > 0
+            || ($reward['device_limit'] ?? 0) > 0 || !empty($reward['reset_package'])
+        )) {
+            return false;
+        }
+        return $this->hasReward($this->applicableRewards($user, $reward));
+    }
+
+    private function applicableRewards(User $user, array $reward): array
+    {
+        if ($user->plan_id && empty($reward['plan_id'])) {
+            // A finite top-up must never replace an existing unlimited entitlement.
+            if ($user->expired_at === null) {
+                unset($reward['expire_days']);
+            }
+            if (!$user->device_limit) {
+                unset($reward['device_limit']);
+            }
+        }
+        return $reward;
+    }
+
     /**
      * 计算实际奖励
      */
-    public function calculateActualRewards(User $user): array
+    public function calculateActualRewards(User $user, bool $preview = false): array
     {
-        $baseRewards = $this->rewards;
-        $actualRewards = $baseRewards;
+        $actualRewards = $this->applicableRewards($user, $this->rewards ?? []);
+        if ($this->type === self::TYPE_PLAN) {
+            $actualRewards['plan_validity_days'] = $this->planValidityDays();
+        }
 
         // 处理盲盒随机奖励
-        if ($this->type === self::TYPE_MYSTERY && isset($this->rewards['random_rewards'])) {
-            $randomRewards = $this->rewards['random_rewards'];
-            $totalWeight = array_sum(array_column($randomRewards, 'weight'));
-            $random = mt_rand(1, $totalWeight);
-            $currentWeight = 0;
-
-            foreach ($randomRewards as $reward) {
-                $currentWeight += $reward['weight'];
-                if ($random <= $currentWeight) {
-                    $actualRewards = array_merge($actualRewards, $reward);
-                    unset($actualRewards['weight']);
-                    break;
+        if ($this->type === self::TYPE_MYSTERY) {
+            $randomRewards = $this->rewards['random_rewards'] ?? [];
+            if (!is_array($randomRewards) || !$randomRewards) {
+                throw new ApiException('盲盒暂未设置奖励，请联系管理员');
+            }
+            $totalWeight = 0;
+            foreach ($randomRewards as $index => $reward) {
+                if (!is_array($reward) || !$this->hasReward($reward)) {
+                    throw new ApiException('盲盒奖励内容为空，请联系管理员');
+                }
+                $randomRewards[$index] = $this->applicableRewards($user, $reward);
+                $weight = filter_var($reward['weight'] ?? null, FILTER_VALIDATE_INT);
+                if (!$weight || $weight < 1 || $weight > PHP_INT_MAX - $totalWeight) {
+                    throw new ApiException('盲盒奖励权重无效，请联系管理员');
+                }
+                $totalWeight += $weight;
+            }
+            $actualRewards['random_rewards'] = $randomRewards;
+            if (!$preview) {
+                $random = random_int(1, $totalWeight);
+                foreach ($randomRewards as $reward) {
+                    $random -= (int) $reward['weight'];
+                    if ($random <= 0) {
+                        $actualRewards = array_merge($actualRewards, $reward);
+                        unset($actualRewards['weight']);
+                        break;
+                    }
                 }
             }
         }
@@ -203,18 +287,62 @@ class GiftCardTemplate extends Model
                 if ($now >= $festivalConfig['start_time'] && $now <= $festivalConfig['end_time']) {
                     $bonus = data_get($festivalConfig, 'festival_bonus', 1.0);
                     if ($bonus > 1.0) {
-                        foreach ($actualRewards as $key => &$value) {
-                            if (is_numeric($value)) {
-                                $value = intval($value * $bonus);
+                        // Only multiply quantities. Plan IDs and invite percentages are not rewards.
+                        foreach (['balance', 'transfer_enable', 'device_limit', 'expire_days', 'plan_validity_days'] as $key) {
+                            if (is_numeric($actualRewards[$key] ?? null)) {
+                                $actualRewards[$key] = self::scaleReward($actualRewards[$key], $bonus);
                             }
                         }
-                        unset($value); // 解除引用
                     }
                 }
             }
         }
 
+        if (!$preview && !$this->hasReward($actualRewards)) {
+            throw new ApiException('礼品卡暂未设置奖励，请联系管理员');
+        }
         return $actualRewards;
+    }
+
+    /** Keep the existing whole-unit truncation without losing a cent to binary floating point. */
+    public static function scaleReward(int|float|string $quantity, int|float|string $multiplier): int
+    {
+        return BigDecimal::of((string) $quantity)
+            ->multipliedBy((string) $multiplier)
+            ->toScale(0, RoundingMode::Down)
+            ->toInt();
+    }
+
+    private function hasReward(array $reward): bool
+    {
+        foreach (['balance', 'transfer_enable', 'expire_days', 'device_limit', 'plan_id'] as $key) {
+            if (is_numeric($reward[$key] ?? null) && $reward[$key] > 0) {
+                return true;
+            }
+        }
+        return !empty($reward['reset_package']);
+    }
+
+    // Resolve the same duration for preview and fulfilment before applying any festival bonus.
+    private function planValidityDays(): int
+    {
+        $days = $this->rewards['plan_validity_days'] ?? 0;
+        if ($days !== '' && (filter_var($days, FILTER_VALIDATE_INT) === false || $days < 0)) {
+            throw new ApiException('礼品卡套餐有效期无效，请联系管理员');
+        }
+        if ((int) $days > 0) {
+            return (int) $days;
+        }
+        $plan = Plan::find($this->rewards['plan_id'] ?? 0) ?? throw new ApiException('礼品卡对应的套餐不存在，请联系管理员');
+        $active = $plan->getActivePeriods();
+        $terms = array_filter(array_column($active, 'days'), fn (int $days) => $days > 0);
+        if ($terms) {
+            return min($terms);
+        }
+        if (isset($active[Plan::PERIOD_ONETIME])) {
+            return 0;
+        }
+        throw new ApiException('无法确定礼品卡套餐有效期，请联系管理员');
     }
 
     /**

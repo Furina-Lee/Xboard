@@ -37,13 +37,13 @@ export default function CouponsPage() {
     return f;
   }, [q, field, type]);
   const body = { pageSize, current: page, filter, sort: sort ? [sort] : [] };
-  const { data, loading, reload, setData } = useAsync((signal) => api.post<Paged<Coupon>>('/coupon/fetch', body, { signal }), [JSON.stringify(body)]);
+  const { data, loading, error: listError, reload, setData } = useAsync((signal) => api.post<Paged<Coupon>>('/coupon/fetch', body, { signal }), [JSON.stringify(body)]);
   const rows = useMemo(() => data?.data ?? [], [data]);
 
   const toggleShow = async (c: Coupon, show: boolean) => {
     if (data) setData({ ...data, data: rows.map((x) => (x.id === c.id ? { ...x, show } : x)) });
     try {
-      // 与旧后台一致：coupon/update 带上 show；该接口成功时不返回内容
+      // 兼容旧版接口成功时返回的空响应体。
       await api.post('/coupon/update', { id: c.id, show }, { allowEmpty: true });
       fb.success(show ? '已启用' : '已停用');
     } catch (e) {
@@ -177,6 +177,8 @@ export default function CouponsPage() {
           rows={rows}
           rowKey={(c) => c.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           sort={sort}
           onSortChange={(s) => { setSort(s); setPage(1); }}
           onRowClick={(c) => setEditing(c)}

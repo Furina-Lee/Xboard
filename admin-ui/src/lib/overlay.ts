@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
  * 浮层（弹窗、抽屉、侧边菜单、快速跳转）的公共行为：
  *
  * - 返回键 / 侧滑返回 = 关闭最上层浮层：打开时压一条同地址的历史记录，按返回弹出它时关闭浮层，
- *   不会离开当前页面。用按钮、Esc 关闭时再把这条记录退掉，历史里不留空记录。
+ *   不会离开当前页面。按钮、Esc 关闭后复用历史记录，返回时跳过已关闭的层。
  * - Esc 只关最上层（确认框叠在抽屉上时不会一起关掉）。
  * - 锁住背景滚动：iOS Safari 上 body overflow:hidden 无效，改为把 body 固定住并记下滚动位置。
  * - 手机键盘弹出时，把可视区域的高度和偏移写进 CSS 变量，浮层只占键盘上方的区域。
@@ -16,51 +16,70 @@ export function isTouchDevice(): boolean {
 }
 
 interface Layer {
-  id: number;
   depth: number;
-  /** 返回键弹掉了它的历史记录：只关闭，不再退记录 */
-  closeByBack: () => void;
-  /** Esc 关闭：和点关闭按钮一样，卸载时退掉记录 */
   close: () => void;
 }
 
-interface OverlayState {
-  __overlay?: number;
-  __overlayDepth?: number;
-}
-
 const layers: Layer[] = [];
-let seq = 0;
 let lockCount = 0;
 let lockedScrollY = 0;
 
-function historyState(): OverlayState & Record<string, unknown> {
-  const s = window.history.state;
-  return s && typeof s === 'object' ? s : {};
+function historyState() {
+  const state = window.history.state;
+  return state && typeof state === 'object' ? state : {};
 }
 
-function topDepth(): number {
+function topDepth() {
   return layers.reduce((m, l) => Math.max(m, l.depth), 0);
 }
 
-/** 退掉已关闭浮层留下的历史记录（只处理栈顶连续的那几条） */
-function flushHistory() {
-  const s = historyState();
-  if (s.__overlay == null || layers.some((l) => l.id === s.__overlay)) return;
-  const count = (s.__overlayDepth ?? 1) - topDepth();
-  if (count > 0) window.history.go(-count);
+function position() {
+  return { href: window.location.href, depth: Number(historyState().__overlayDepth) || 0 };
+}
+
+let cursor: ReturnType<typeof position> | undefined;
+
+// React Router 的 pushState/replaceState 不触发 popstate。切页时同步当前记录，
+// 确保从另一页返回已关闭过弹窗的页面时能正常停留。
+export function syncOverlayPosition() {
+  cursor = position();
+}
+
+function recordLayer() {
+  const current = position();
+  // 按按钮或 Esc 关闭时不异步后退，避免返回事件覆盖随后的导航或弹窗。
+  // 同一页反复打开浮层直接复用已经关闭的记录。
+  if (current.depth > topDepth()) {
+    cursor = current;
+    return current.depth;
+  }
+  const depth = current.depth + 1;
+  window.history.pushState({ ...historyState(), __overlayDepth: depth }, '');
+  syncOverlayPosition();
+  return depth;
 }
 
 function onPopState() {
-  const s = historyState();
-  const depth = s.__overlay != null && layers.some((l) => l.id === s.__overlay) ? s.__overlayDepth ?? 0 : s.__overlay != null ? -1 : 0;
-  if (depth === -1) {
-    // 落在一条已经没有对应浮层的记录上（浮层里跳转了页面后再返回），直接跳过它
-    window.history.back();
+  const from = cursor;
+  const to = cursor = position();
+  if (!from || from.href !== to.href) {
+    for (const layer of [...layers].reverse()) layer.close();
     return;
   }
-  // 深度大于当前记录的浮层都已经被返回键「弹掉」了
-  for (const l of [...layers].reverse()) if (l.depth > depth) l.closeByBack();
+  if (to.depth > from.depth) {
+    // 前进经过已关闭的记录不重开旧表单。
+    window.history.forward();
+    return;
+  }
+  if (to.depth === from.depth) return;
+  const closing = layers.filter((layer) => layer.depth > to.depth);
+  if (closing.length) {
+    for (const layer of closing.reverse()) layer.close();
+    return;
+  }
+  // 用户按了返回，刚跨过的记录对应的是已关闭浮层。跳过空记录，
+  // 落到仍显示的最上层之前。没有浮层时回上一个页面。
+  window.history.go(topDepth() - 1 - to.depth);
 }
 
 // 下拉、日历等弹层开着时，Esc 只关弹层（由组件自己处理），不连带关掉下面的弹窗。
@@ -130,31 +149,14 @@ export function useOverlay(open: boolean, onClose: () => void, { lockScroll = tr
 
   useEffect(() => {
     if (!open) return;
-    const id = ++seq;
-    const depth = topDepth() + 1;
-    let closedByBack = false;
-    const layer: Layer = {
-      id,
-      depth,
-      closeByBack: () => {
-        closedByBack = true;
-        closeRef.current();
-      },
-      close: () => closeRef.current(),
-    };
+    const layer: Layer = { depth: recordLayer(), close: () => closeRef.current() };
     layers.push(layer);
-
-    window.history.pushState({ ...historyState(), __overlay: id, __overlayDepth: depth }, '');
     if (lockScroll) lockBody();
 
     return () => {
       const i = layers.indexOf(layer);
       if (i >= 0) layers.splice(i, 1);
       if (lockScroll) unlockBody();
-      if (!closedByBack) {
-        // 等这一轮的页面跳转（如果有）先压进历史，再决定要不要退掉浮层的记录
-        window.setTimeout(flushHistory, 0);
-      }
     };
   }, [open, lockScroll]);
 }

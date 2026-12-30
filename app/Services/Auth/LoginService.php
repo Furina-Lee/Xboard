@@ -160,12 +160,6 @@ class LoginService
         $redirect = $redirect ?: 'dashboard';
         $loginRedirect = '/#/login?verify=' . $code . '&redirect=' . rawurlencode($redirect);
 
-        if (admin_setting('app_url')) {
-            $url = admin_setting('app_url') . $loginRedirect;
-        } else {
-            $url = url($loginRedirect);
-        }
-
-        return $url;
+        return url('/') . $loginRedirect;
     }
 }

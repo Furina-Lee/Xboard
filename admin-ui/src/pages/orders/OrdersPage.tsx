@@ -70,7 +70,7 @@ export default function OrdersPage() {
   }, [tradeParam, userId, status, type, period, commission]);
 
   const body = { pageSize, current: page, filter: filters, sort: sort ? [sort] : [], ...(commission === 'any' ? { is_commission: true } : {}) };
-  const { data, loading, reload } = useAsync((signal) => api.post<Paged<Order>>('/order/fetch', body, { signal }), [JSON.stringify(body)]);
+  const { data, loading, error: listError, reload } = useAsync((signal) => api.post<Paged<Order>>('/order/fetch', body, { signal }), [JSON.stringify(body)]);
   const rows = useMemo(() => data?.data ?? [], [data]);
 
   // 订单列表接口不返回用户邮箱，按本页的 user_id 批量查一次
@@ -225,6 +225,8 @@ export default function OrdersPage() {
           rows={rows}
           rowKey={(o) => o.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           sort={sort}
           onSortChange={(s) => { setSort(s); setParam({ page: null }); }}
           onRowClick={(o) => setDetail(o.id)}

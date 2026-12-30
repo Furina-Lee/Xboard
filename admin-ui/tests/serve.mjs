@@ -6,7 +6,7 @@ const base = '/assets/admin-next/';
 const entry = JSON.parse(readFileSync(dir + 'manifest.json', 'utf8'))['src/main.tsx'];
 const html = readFileSync('index.html', 'utf8')
   .replace('/src/main.tsx', base + entry.file)
-  .replace('</head>', entry.css.map((css) => '<link rel="stylesheet" href="' + base + css + '">').join('') + '</head>');
+  .replace('</head>', entry.css.map((css) => `<link rel="stylesheet" fetchpriority="high" data-href="${base}${css}">`).join('') + '</head>');
 createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === base) return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);

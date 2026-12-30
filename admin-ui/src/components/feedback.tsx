@@ -143,6 +143,8 @@ interface OverlayProps {
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  /** 写入请求尚未结束时保留当前表单，防止误关或改动已经提交的内容。 */
+  submitting?: boolean;
   width?: number;
 }
 
@@ -163,24 +165,25 @@ function handleBackdropPointerDown(e: ReactPointerEvent<HTMLDivElement>, onClose
   onClose();
 }
 
-export function Modal({ open, title, subtitle, onClose, children, footer, width = 560 }: OverlayProps) {
+export function Modal({ open, title, subtitle, onClose: dismiss, children, footer, submitting = false, width = 560 }: OverlayProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const onClose = () => { if (!submitting) dismiss(); };
   useOverlay(open, onClose);
   useTouchPanel(panelRef, open);
   if (!open) return null;
   return createPortal(
     <div className="overlay" onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}>
-      <div ref={panelRef} className="modal" role="dialog" aria-modal="true" style={{ maxWidth: width }}>
+      <div ref={panelRef} className="modal" role="dialog" aria-modal="true" aria-busy={submitting || undefined} style={{ maxWidth: width }}>
         <div className="overlay-head">
           <div>
             <h2 className="overlay-title">{title}</h2>
             {subtitle && <div className="overlay-sub">{subtitle}</div>}
           </div>
-          <button className="icon-btn" aria-label="关闭" onClick={onClose}>
+          <button className="icon-btn" aria-label="关闭" disabled={submitting} onClick={onClose}>
             <X size={18} />
           </button>
         </div>
-        <div className="overlay-body">{children}</div>
+        <div className="overlay-body" inert={submitting}>{children}</div>
         {footer && <div className="overlay-foot">{footer}</div>}
       </div>
     </div>,
@@ -188,24 +191,25 @@ export function Modal({ open, title, subtitle, onClose, children, footer, width 
   );
 }
 
-export function Drawer({ open, title, subtitle, onClose, children, footer, width = 640 }: OverlayProps) {
+export function Drawer({ open, title, subtitle, onClose: dismiss, children, footer, submitting = false, width = 640 }: OverlayProps) {
   const panelRef = useRef<HTMLElement>(null);
+  const onClose = () => { if (!submitting) dismiss(); };
   useOverlay(open, onClose);
   useTouchPanel(panelRef, open);
   if (!open) return null;
   return createPortal(
     <div className="overlay overlay-drawer" onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}>
-      <aside ref={panelRef} className="drawer" role="dialog" aria-modal="true" style={{ maxWidth: width }}>
+      <aside ref={panelRef} className="drawer" role="dialog" aria-modal="true" aria-busy={submitting || undefined} style={{ maxWidth: width }}>
         <div className="overlay-head">
           <div style={{ minWidth: 0 }}>
             <h2 className="overlay-title">{title}</h2>
             {subtitle && <div className="overlay-sub">{subtitle}</div>}
           </div>
-          <button className="icon-btn" aria-label="关闭" onClick={onClose}>
+          <button className="icon-btn" aria-label="关闭" disabled={submitting} onClick={onClose}>
             <X size={18} />
           </button>
         </div>
-        <div className="overlay-body">{children}</div>
+        <div className="overlay-body" inert={submitting}>{children}</div>
         {footer && <div className="overlay-foot">{footer}</div>}
       </aside>
     </div>,

@@ -13,7 +13,7 @@ class PlanObserver
      */
     public function updated(Plan $plan): void
     {
-        if (!$plan->isDirty('reset_traffic_method')) {
+        if (!$plan->wasChanged('reset_traffic_method')) {
             return;
         }
         $trafficResetService = app(TrafficResetService::class);
@@ -24,11 +24,9 @@ class PlanObserver
                     ->orWhereNull('expired_at');
             })
             ->lazyById(500)
-            ->each(function (User $user) use ($trafficResetService) {
-                $nextResetTime = $trafficResetService->calculateNextResetTime($user);
-                $user->update([
-                    'next_reset_at' => $nextResetTime?->timestamp,
-                ]);
+            ->each(function (User $user) use ($trafficResetService, $plan) {
+                $user->setRelation('plan', $plan);
+                $trafficResetService->refreshSchedule($user);
             });
     }
 }

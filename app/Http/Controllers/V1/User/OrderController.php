@@ -101,7 +101,9 @@ class OrderController extends Controller
             $plan,
             $request->input('period'),
             $request->input('coupon_code'),
-            $request->filled('expected_amount') ? $request->integer('expected_amount') : null
+            $request->filled('expected_amount') ? $request->integer('expected_amount') : null,
+            $request->filled('expected_balance') ? $request->integer('expected_balance') : null,
+            $request->filled('expected_subtotal') ? $request->integer('expected_subtotal') : null
         );
 
         return $this->success($order->trade_no);

@@ -4,6 +4,7 @@ namespace App\Protocols;
 
 use App\Models\Server;
 use Illuminate\Support\Facades\File;
+use App\Services\SubscriptionTemplateParser;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
 
@@ -29,7 +30,7 @@ class Clash extends AbstractProtocol
         // 优先从数据库配置中获取模板
         $template = subscribe_template('clash');
 
-        $config = Yaml::parse($template);
+        $config = SubscriptionTemplateParser::clash($template);
         $proxy = [];
         $proxies = [];
 
@@ -65,10 +66,8 @@ class Clash extends AbstractProtocol
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        $config['proxies'] = array_merge($config['proxies'], $proxy);
         foreach ($config['proxy-groups'] as $k => $v) {
-            if (!is_array($config['proxy-groups'][$k]['proxies']))
-                $config['proxy-groups'][$k]['proxies'] = [];
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
                 foreach ($proxies as $dst) {
@@ -103,7 +102,7 @@ class Clash extends AbstractProtocol
             ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}")
             ->header('profile-update-interval', '24')
             ->header('content-disposition', 'attachment;filename*=UTF-8\'\'' . rawurlencode($appName))
-            ->header('profile-web-page-url', admin_setting('app_url'));
+            ->header('profile-web-page-url', url('/'));
     }
 
     /**
@@ -112,7 +111,7 @@ class Clash extends AbstractProtocol
     public function buildRules($config)
     {
         // Force the current subscription domain to be a direct rule
-        $subsDomain = request()->header('Host');
+        $subsDomain = request()->getHost();
         if ($subsDomain) {
             array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
         }

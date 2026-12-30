@@ -17,8 +17,12 @@ export function useTheme() {
 }
 
 function initialTheme(): Theme {
-  const saved = localStorage.getItem(KEY);
-  if (saved === 'soft' || saved === 'classic' || saved === 'dark') return saved;
+  try {
+    const saved = localStorage.getItem(KEY);
+    if (saved === 'soft' || saved === 'classic' || saved === 'dark') return saved;
+  } catch {
+    // 浏览器可禁用本地存储。
+  }
   return 'soft';
 }
 
@@ -28,8 +32,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   const setTheme = useCallback((t: Theme) => {
-    localStorage.setItem(KEY, t);
     setThemeState(t);
+    try {
+      localStorage.setItem(KEY, t);
+    } catch {
+      // 当前页面仍可切换风格。
+    }
   }, []);
   return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>;
 }

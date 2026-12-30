@@ -7,13 +7,11 @@ use App\Http\Requests\User\TicketSave;
 use App\Http\Requests\User\TicketWithdraw;
 use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
-use App\Models\TicketMessage;
 use App\Models\User;
 use App\Services\TicketService;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
 use App\Services\Plugin\HookManager;
-use Illuminate\Support\Facades\Log;
 
 class TicketController extends Controller
 {
@@ -22,15 +20,11 @@ class TicketController extends Controller
         if ($request->input('id')) {
             $ticket = Ticket::where('id', $request->input('id'))
                 ->where('user_id', $request->user()->id)
-                ->first()
-                ->load('message');
+                ->with(['message' => fn ($messages) => $messages->chaperone('ticket')->orderBy('id')])
+                ->first();
             if (!$ticket) {
                 return $this->fail([400, __('Ticket does not exist')]);
             }
-            $ticket['message'] = TicketMessage::where('ticket_id', $ticket->id)->get();
-            $ticket['message']->each(function ($message) use ($ticket) {
-                $message['is_me'] = ($message['user_id'] == $ticket->user_id);
-            });
             return $this->success(TicketResource::make($ticket)->additional(['message' => true]));
         }
         $ticket = Ticket::where('user_id', $request->user()->id)
@@ -58,7 +52,7 @@ class TicketController extends Controller
         if (empty($request->input('id'))) {
             return $this->fail([400, __('Invalid parameter')]);
         }
-        if (empty($request->input('message'))) {
+        if (!is_string($request->input('message')) || trim($request->input('message')) === '') {
             return $this->fail([400, __('Message cannot be empty')]);
         }
         $ticket = Ticket::where('id', $request->input('id'))
@@ -69,9 +63,6 @@ class TicketController extends Controller
         }
         if ($ticket->status) {
             return $this->fail([400, __('The ticket is closed and cannot be replied')]);
-        }
-        if ((int) admin_setting('ticket_must_wait_reply', 0) && $request->user()->id == $this->getLastMessage($ticket->id)->user_id) {
-            return $this->fail(codeResponse: [400, __('Please wait for the technical enginneer to reply')]);
         }
         $ticketService = new TicketService();
         if (
@@ -104,13 +95,6 @@ class TicketController extends Controller
             return $this->fail([500, __('Close failed')]);
         }
         return $this->success(true);
-    }
-
-    private function getLastMessage($ticketId)
-    {
-        return TicketMessage::where('ticket_id', $ticketId)
-            ->orderBy('id', 'DESC')
-            ->first();
     }
 
     public function withdraw(TicketWithdraw $request)

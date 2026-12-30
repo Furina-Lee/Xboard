@@ -5,13 +5,13 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Payment;
+use App\Services\AdminSortService;
 use App\Services\EpayProtocol;
 use App\Services\EpayVerification;
 use App\Support\SecretFields;
 use App\Services\PaymentService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class PaymentController extends Controller
@@ -33,17 +33,12 @@ class PaymentController extends Controller
             if (is_array($v->config)) {
                 $v->config = SecretFields::mask($v->config);
             }
-            $notifyUrl = url("/api/v1/guest/payment/notify/{$v->payment}/{$v->uuid}");
-            if ($v->notify_domain) {
-                $parseUrl = parse_url($notifyUrl);
-                $notifyUrl = $v->notify_domain . $parseUrl['path'];
-            }
             if (in_array($v->payment, ['EPay', 'EPays'], true) && is_array($v->config)) {
                 $config = $v->config;
                 unset($config['merchant_private_key']);
                 $v->config = $config;
             }
-            $payments[$k]['notify_url'] = $notifyUrl;
+            $payments[$k]['notify_url'] = PaymentService::notificationUrl($v->payment, $v->uuid, $v->notify_domain);
         }
         return $this->success($payments);
     }
@@ -80,15 +75,17 @@ class PaymentController extends Controller
             'payment' => 'required',
             'config' => 'required',
             'notify_domain' => 'nullable|url',
-            'handling_fee_fixed' => 'nullable|integer',
-            'handling_fee_percent' => 'nullable|numeric|between:0,100'
+            'handling_fee_fixed' => 'nullable|integer|between:0,2147483647',
+            'handling_fee_percent' => 'nullable|numeric|between:0,100|decimal:0,2'
         ], [
             'name.required' => '显示名称不能为空',
             'payment.required' => '网关参数不能为空',
             'config.required' => '配置参数不能为空',
             'notify_domain.url' => '自定义通知域名格式有误',
             'handling_fee_fixed.integer' => '固定手续费格式有误',
-            'handling_fee_percent.between' => '百分比手续费范围须在0-100之间'
+            'handling_fee_fixed.between' => '固定手续费须为 0 至 2147483647 分',
+            'handling_fee_percent.between' => '百分比手续费范围须在0-100之间',
+            'handling_fee_percent.decimal' => '百分比手续费最多保留两位小数'
         ]);
         $payment = null;
         if ($request->input('id')) {
@@ -148,25 +145,7 @@ class PaymentController extends Controller
 
     public function sort(Request $request)
     {
-        $request->validate([
-            'ids' => 'required|array'
-        ], [
-            'ids.required' => '参数有误',
-            'ids.array' => '参数有误'
-        ]);
-        try {
-            DB::beginTransaction();
-            foreach ($request->input('ids') as $k => $v) {
-                if (!Payment::find($v)->update(['sort' => $k + 1])) {
-                    throw new \Exception();
-                }
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return $this->fail([500, '保存失败']);
-        }
-
+        AdminSortService::byIds(Payment::class, $request->input('ids'));
         return $this->success(true);
     }
 }

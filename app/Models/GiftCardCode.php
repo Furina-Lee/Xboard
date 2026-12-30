@@ -2,16 +2,19 @@
 
 namespace App\Models;
 
+use App\Exceptions\ApiException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 /**
  * App\Models\GiftCardCode
  *
  * @property int $id
  * @property int $template_id 模板ID
- * @property GiftCardTemplate $template 关联模板
+ * @property-read GiftCardTemplate|null $template 关联模板
+ * @property-read User|null $user 兑换用户
  * @property string $code 兑换码
  * @property string|null $batch_id 批次ID
  * @property int $status 状态
@@ -51,6 +54,9 @@ class GiftCardCode extends Model
     ];
 
     protected $casts = [
+        'status' => 'integer',
+        'usage_count' => 'integer',
+        'max_usage' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'used_at' => 'timestamp',
@@ -172,11 +178,15 @@ class GiftCardCode extends Model
     public static function generateCode(string $prefix = 'GC'): string
     {
         do {
-            $safePrefix = (string) $prefix;
-            $code = $safePrefix . strtoupper(substr(md5(uniqid($safePrefix . mt_rand(), true)), 0, 12));
+            $code = self::candidate($prefix);
         } while (self::where('code', $code)->exists());
 
         return $code;
+    }
+
+    private static function candidate(string $prefix): string
+    {
+        return $prefix . strtoupper(bin2hex(random_bytes(6)));
     }
 
     /**
@@ -184,28 +194,42 @@ class GiftCardCode extends Model
      */
     public static function batchGenerate(int $templateId, int $count, array $options = []): string
     {
-        $batchId = uniqid('batch_');
-        $prefix = $options['prefix'] ?? 'GC';
-        $expiresAt = $options['expires_at'] ?? null;
-        $maxUsage = $options['max_usage'] ?? 1;
-
-        $codes = [];
-        for ($i = 0; $i < $count; $i++) {
-            $codes[] = [
-                'template_id' => $templateId,
-                'code' => self::generateCode($prefix),
-                'batch_id' => $batchId,
-                'status' => self::STATUS_UNUSED,
-                'expires_at' => $expiresAt,
-                'max_usage' => $maxUsage,
-                'created_at' => time(),
-                'updated_at' => time(),
+        return DB::transaction(static function () use ($templateId, $count, $options) {
+            $template = GiftCardTemplate::sharedLock()->find($templateId);
+            if (!$template?->isAvailable()) {
+                throw new ApiException('礼品卡模板不存在或已停用');
+            }
+            if (!$template->hasValidRewardPlans()) {
+                throw new ApiException('礼品卡对应的套餐不存在，请先修改模板');
+            }
+            $batchId = 'batch_' . bin2hex(random_bytes(8));
+            $prefix = $options['prefix'] ?? 'GC';
+            $now = time();
+            $common = [
+                'template_id' => $templateId, 'batch_id' => $batchId, 'status' => self::STATUS_UNUSED,
+                'expires_at' => $options['expires_at'] ?? null, 'max_usage' => $options['max_usage'] ?? 1,
+                'created_at' => $now, 'updated_at' => $now,
             ];
-        }
 
-        self::insert($codes);
-
-        return $batchId;
+            // Eight bindings per row. Keep each statement below even SQLite's older 999 limit.
+            $remaining = $count;
+            while ($remaining > 0) {
+                $rows = [];
+                $size = min(100, $remaining);
+                while (count($rows) < $size) {
+                    $code = self::candidate($prefix);
+                    $rows[$code] = ['code' => $code] + $common;
+                }
+                foreach (self::whereIn('code', array_keys($rows))->pluck('code') as $existing) {
+                    unset($rows[$existing]);
+                }
+                if ($rows && !self::insert(array_values($rows))) {
+                    throw new \RuntimeException('保存兑换码失败');
+                }
+                $remaining -= count($rows);
+            }
+            return $batchId;
+        });
     }
 
     /**

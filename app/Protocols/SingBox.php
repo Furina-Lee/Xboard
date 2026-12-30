@@ -2,6 +2,7 @@
 namespace App\Protocols;
 
 use App\Utils\Helper;
+use App\Services\SubscriptionTemplateParser;
 use Illuminate\Support\Arr;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
@@ -114,7 +115,6 @@ class SingBox extends AbstractProtocol
         $appName = admin_setting('app_name', 'XBoard');
         $this->config = $this->loadConfig();
         $this->buildOutbounds();
-        $this->buildRule();
         $this->adaptConfigForVersion();
         $user = $this->user;
 
@@ -128,9 +128,7 @@ class SingBox extends AbstractProtocol
 
     protected function loadConfig()
     {
-        $jsonData = subscribe_template('singbox');
-
-        return is_array($jsonData) ? $jsonData : json_decode($jsonData, true);
+        return SubscriptionTemplateParser::singBox(subscribe_template('singbox'));
     }
 
     protected function buildOutbounds()
@@ -301,15 +299,6 @@ class SingBox extends AbstractProtocol
 
         Log::warning("[SingBox] outbound group '{$groupTag}' fallback unresolved; group left empty");
         return [];
-    }
-
-    /**
-     * Build rule
-     */
-    protected function buildRule()
-    {
-        $rules = $this->config['route']['rules'];
-        $this->config['route']['rules'] = $rules;
     }
 
     /**

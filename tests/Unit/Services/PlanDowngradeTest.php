@@ -90,7 +90,7 @@ class PlanDowngradeTest extends TestCase
         return User::create([
             'email' => 'downgrade-test-' . $plan->id . '@example.com',
             'password' => 'password',
-            'uuid' => '00000000-0000-0000-0000-0000000000' . str_pad((string) $plan->id, 2, '0', STR_PAD_LEFT),
+            'uuid' => sprintf('00000000-0000-0000-0000-%012d', $plan->id),
             'token' => str_pad((string) $plan->id, 32, '0'),
             'balance' => 0,
             'commission_balance' => 0,

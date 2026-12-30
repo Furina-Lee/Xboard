@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Services\Plugin\PluginManager;
+use App\Support\SqliteDatabase;
 use Illuminate\Console\Command;
 use Illuminate\Encryption\Encrypter;
 use App\Models\User;
@@ -50,6 +51,7 @@ class XboardInstall extends Command
      */
     public function handle()
     {
+        $previousDrivers = [];
         try {
             $isDocker = file_exists('/.dockerenv');
             $enableSqlite = getenv('ENABLE_SQLITE', false);
@@ -73,7 +75,7 @@ class XboardInstall extends Command
             }
             if (is_dir(base_path() . '/.env')) {
                 $this->error('😔：安装失败，Docker环境下安装请保留空的 .env 文件');
-                return;
+                return self::FAILURE;
             }
             // 选择数据库类型
             $databaseOptions = [
@@ -159,6 +161,7 @@ class XboardInstall extends Command
                 'SESSION_DRIVER' => 'array',
             ];
             foreach ($installDriverOverrides as $key => $value) {
+                $previousDrivers[$key] = [getenv($key), $_ENV[$key] ?? null, $_SERVER[$key] ?? null];
                 putenv("{$key}={$value}");
                 $_ENV[$key] = $value;
                 $_SERVER[$key] = $value;
@@ -167,11 +170,17 @@ class XboardInstall extends Command
             Config::set('queue.default', 'sync');
             Config::set('session.driver', 'array');
 
-            $this->call('config:cache');
+            if ($this->call('config:cache') !== self::SUCCESS) {
+                return self::FAILURE;
+            }
             Artisan::call('cache:clear');
             $this->info('正在导入数据库请稍等...');
-            Artisan::call("migrate", ['--force' => true]);
+            $status = Artisan::call("migrate", ['--force' => true]);
             $this->info(Artisan::output());
+            if ($status !== self::SUCCESS) {
+                $this->error('数据库导入失败，安装已停止。');
+                return self::FAILURE;
+            }
             $this->info('数据库导入完成');
             $this->info('开始注册管理员账号');
             if (!self::registerAdmin($email, $password)) {
@@ -181,21 +190,32 @@ class XboardInstall extends Command
             PluginManager::installDefaultPlugins();
             $this->info('默认插件安装完成');
 
+            $envConfig['INSTALLED'] = true;
+            $this->saveToEnv($envConfig);
             $this->info('🎉：一切就绪');
             $this->info("管理员邮箱：{$email}");
             $this->info("管理员密码：{$password}");
 
-            $defaultSecurePath = hash('crc32b', config('app.key'));
+            $defaultSecurePath = hash('crc32b', $envConfig['APP_KEY']);
             $this->info("访问 http(s)://你的站点/{$defaultSecurePath} 进入管理面板，你可以在用户中心修改你的密码。");
-            $envConfig['INSTALLED'] = true;
-            $this->saveToEnv($envConfig);
-            foreach (array_keys($installDriverOverrides) as $key) {
-                putenv($key);
-                unset($_ENV[$key], $_SERVER[$key]);
-            }
-            Artisan::call('config:clear');
+            return self::SUCCESS;
         } catch (\Exception $e) {
-            $this->error($e);
+            $this->error($e->getMessage());
+            return self::FAILURE;
+        } finally {
+            foreach ($previousDrivers as $key => [$process, $environment, $server]) {
+                putenv($process === false ? $key : "{$key}={$process}");
+                unset($_ENV[$key], $_SERVER[$key]);
+                if ($environment !== null) {
+                    $_ENV[$key] = $environment;
+                }
+                if ($server !== null) {
+                    $_SERVER[$key] = $server;
+                }
+            }
+            if ($previousDrivers) {
+                Artisan::call('config:clear');
+            }
         }
     }
 
@@ -215,15 +235,24 @@ class XboardInstall extends Command
 
     private function set_env_var($key, $value)
     {
-        $value = !strpos($value, ' ') ? $value : '"' . $value . '"';
+        $value = (string) $value;
+        $value = str_contains($value, ' ') ? '"' . $value . '"' : $value;
         $key = strtoupper($key);
 
         $envPath = app()->environmentFilePath();
         $contents = file_get_contents($envPath);
 
-        if (preg_match("/^{$key}=[^\r\n]*/m", $contents, $matches)) {
-            $contents = str_replace($matches[0], "{$key}={$value}", $contents);
-        } else {
+        $contents = preg_replace_callback(
+            '/^' . preg_quote($key, '/') . '=[^\r\n]*/m',
+            static fn () => "{$key}={$value}",
+            $contents,
+            -1,
+            $count
+        );
+        if ($contents === null) {
+            return false;
+        }
+        if ($count === 0) {
             $contents .= "\n{$key}={$value}\n";
         }
 
@@ -233,7 +262,9 @@ class XboardInstall extends Command
     private function saveToEnv($data = [])
     {
         foreach ($data as $key => $value) {
-            self::set_env_var($key, $value);
+            if (!$this->set_env_var($key, $value)) {
+                throw new \RuntimeException('无法保存安装配置，请检查 .env 文件权限。');
+            }
         }
         return true;
     }
@@ -254,12 +285,6 @@ class XboardInstall extends Command
     private function configureSqlite(): ?array
     {
         $sqliteFile = '.docker/.data/database.sqlite';
-        if (!file_exists(base_path($sqliteFile))) {
-            // 创建空文件
-            if (!touch(base_path($sqliteFile))) {
-                $this->info("sqlite创建成功: $sqliteFile");
-            }
-        }
 
         $envConfig = [
             'DB_CONNECTION' => 'sqlite',
@@ -270,8 +295,12 @@ class XboardInstall extends Command
         ];
 
         try {
+            $path = SqliteDatabase::path($sqliteFile);
+            if (SqliteDatabase::createIfMissing($path)) {
+                $this->info("已创建 SQLite 文件 {$sqliteFile}");
+            }
             Config::set("database.default", 'sqlite');
-            Config::set("database.connections.sqlite.database", base_path($envConfig['DB_DATABASE']));
+            Config::set("database.connections.sqlite.database", $path);
             DB::purge('sqlite');
             DB::connection('sqlite')->getPdo();
 
@@ -285,8 +314,7 @@ class XboardInstall extends Command
                 }
             }
         } catch (\Exception $e) {
-            $this->error("SQLite数据库连接失败：" . $e->getMessage());
-            return null;
+            throw new \RuntimeException("SQLite 数据库连接失败，" . $e->getMessage(), 0, $e);
         }
 
         return $envConfig;

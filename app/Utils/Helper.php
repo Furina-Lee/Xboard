@@ -132,21 +132,19 @@ class Helper
         );
     }
 
-    public static function trafficConvert(float $byte)
+    public static function trafficConvert(float $byte): string
     {
         $kb = 1024;
         $mb = 1048576;
         $gb = 1073741824;
-        if ($byte > $gb) {
+        if ($byte >= $gb) {
             return round($byte / $gb, 2) . ' GB';
-        } else if ($byte > $mb) {
+        } else if ($byte >= $mb) {
             return round($byte / $mb, 2) . ' MB';
-        } else if ($byte > $kb) {
+        } else if ($byte >= $kb) {
             return round($byte / $kb, 2) . ' KB';
-        } else if ($byte < 0) {
-            return 0;
         } else {
-            return round($byte, 2) . ' B';
+            return round(max(0, $byte), 2) . ' B';
         }
     }
 
@@ -154,14 +152,20 @@ class Helper
     {
         $path = route('client.subscribe', ['token' => $token], false);
         
-        if ($subscribeUrl) {
+        if (is_string($subscribeUrl) && ($subscribeUrl = trim($subscribeUrl)) !== '') {
             $finalUrl = rtrim($subscribeUrl, '/') . $path;
             return HookManager::filter('subscribe.url', $finalUrl);
         }
         
-        $urlString = (string)admin_setting('subscribe_url', '');
-        $subscribeUrlList = $urlString ? explode(',', $urlString) : [];
-        
+        $configured = admin_setting('subscribe_url', '');
+        $entries = is_array($configured) ? $configured : preg_split('/[,，\r\n]+/u', (string) $configured);
+        $subscribeUrlList = [];
+        foreach ($entries ?: [] as $entry) {
+            if (is_string($entry) && trim($entry) !== '') {
+                $subscribeUrlList[] = trim($entry);
+            }
+        }
+
         if (empty($subscribeUrlList)) {
             return HookManager::filter('subscribe.url', url($path));
         }
@@ -174,8 +178,8 @@ class Helper
 
     public static function randomPort($range): int {
         $portRange = explode('-', (string) $range, 2);
-        $min = (int) ($portRange[0] ?? 0);
-        $max = (int) ($portRange[1] ?? $portRange[0] ?? 0);
+        $min = (int) $portRange[0];
+        $max = (int) ($portRange[1] ?? $portRange[0]);
         if ($min > $max) {
             [$min, $max] = [$max, $min];
         }

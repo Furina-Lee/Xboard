@@ -33,7 +33,7 @@ class DeviceStateService
         $this->removeNodeDevices($nodeId, $userId);
 
         // Normalize: strip port suffix and deduplicate
-        $ips = array_values(array_unique(array_map([self::class, 'normalizeIP'], $ips)));
+        $ips = array_values(array_unique(array_filter(array_map([self::class, 'normalizeIP'], $ips))));
 
         if (!empty($ips)) {
             $fields = [];
@@ -147,17 +147,7 @@ class DeviceStateService
      */
     public function getDeviceCount(int $userId): int
     {
-        $data = Redis::hgetall(self::PREFIX . $userId);
-        $now = time();
-        $ips = [];
-
-        foreach ($data as $field => $timestamp) {
-            if ($now - $timestamp <= self::TTL) {
-                $ips[] = substr($field, strpos($field, ':') + 1);
-            }
-        }
-
-        return count(array_unique($ips));
+        return count($this->getUsersDevices([$userId])[$userId] ?? []);
     }
 
     /**
@@ -165,15 +155,11 @@ class DeviceStateService
      */
     public function getAliveList(Collection $users): array
     {
-        if ($users->isEmpty()) {
-            return [];
-        }
-
+        // Reuse the same pipelined reads and deduplication as WebSocket sync.
         $result = [];
-        foreach ($users as $user) {
-            $count = $this->getDeviceCount($user->id);
-            if ($count > 0) {
-                $result[$user->id] = $count;
+        foreach ($users->pluck('id')->unique()->chunk(self::BATCH_SIZE) as $batch) {
+            foreach ($this->getUsersDevices($batch->values()->all()) as $id => $devices) {
+                $result[$id] = count($devices);
             }
         }
 
@@ -192,8 +178,12 @@ class DeviceStateService
             if (!empty($data)) {
                 $ips = [];
                 foreach ($data as $field => $timestamp) {
-                    if ($now - $timestamp <= self::TTL) {
-                        $ips[] = substr($field, strpos($field, ':') + 1);
+                    if (!is_numeric($timestamp) || (int) $timestamp < $now - self::TTL || !is_string($field)) {
+                        continue;
+                    }
+                    $parts = explode(':', $field, 2);
+                    if (isset($parts[1]) && $parts[1] !== '' && ctype_digit($parts[0])) {
+                        $ips[] = self::normalizeIP($parts[1]);
                     }
                 }
                 if (!empty($ips)) {
@@ -210,6 +200,7 @@ class DeviceStateService
      */
     private static function normalizeIP(string $ip): string
     {
+        $ip = trim($ip);
         // [IPv6]:port
         if (preg_match('/^\[(.+)\]:\d+$/', $ip, $m)) {
             return $m[1];

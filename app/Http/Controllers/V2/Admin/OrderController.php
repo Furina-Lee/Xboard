@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\OrderAssign;
 use App\Http\Requests\Admin\OrderUpdate;
@@ -176,60 +177,66 @@ class OrderController extends Controller
 
     public function update(OrderUpdate $request)
     {
-        $params = $request->only([
-            'commission_status'
-        ]);
-
-        $order = Order::where('trade_no', $request->input('trade_no'))
-            ->first();
-        if (!$order) {
-            return $this->fail([400202, '订单不存在']);
-        }
-
         try {
-            $order->update($params);
+            return DB::transaction(function () use ($request) {
+                $order = Order::where('trade_no', $request->input('trade_no'))->lockForUpdate()->first();
+                if (!$order) {
+                    return $this->fail([400202, '订单不存在']);
+                }
+                if ((int) $order->commission_status === 2) {
+                    return $this->fail([409, '佣金已发放，请刷新订单列表']);
+                }
+                if ((int) $order->status !== Order::STATUS_COMPLETED || !$order->invite_user_id || $order->commission_balance <= 0) {
+                    return $this->fail([400, '该订单没有可审核的佣金']);
+                }
+                if (!$order->update(['commission_status' => $request->integer('commission_status')])) {
+                    throw new \RuntimeException('佣金状态更新失败');
+                }
+                return $this->success(true);
+            });
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '更新失败']);
         }
-
-        return $this->success(true);
     }
 
     public function assign(OrderAssign $request)
     {
-        $plan = Plan::find($request->input('plan_id'));
-        $user = User::byEmail($request->input('email'))->first();
+        return DB::transaction(function () use ($request) {
+            // 和用户端下单共用同一把用户行锁，等前一笔提交后再检查待支付订单。
+            $user = User::byEmail($request->input('email'))->lockForUpdate()->first();
+            if (!$user) {
+                return $this->fail([400202, '该用户不存在']);
+            }
 
-        if (!$user) {
-            return $this->fail([400202, '该用户不存在']);
-        }
+            $plan = Plan::sharedLock()->find((int) $request->input('plan_id'));
+            if (!$plan) {
+                return $this->fail([400202, '该订阅不存在']);
+            }
+            $userService = app(UserService::class);
+            if ($userService->isNotCompleteOrderByUserId($user->id)) {
+                return $this->fail([400, '该用户还有待支付的订单，无法分配']);
+            }
 
-        if (!$plan) {
-            return $this->fail([400202, '该订阅不存在']);
-        }
-
-        $userService = new UserService();
-        if ($userService->isNotCompleteOrderByUserId($user->id)) {
-            return $this->fail([400, '该用户还有待支付的订单，无法分配']);
-        }
-
-        try {
-            DB::beginTransaction();
             $order = new Order();
             $orderService = new OrderService($order);
             $order->user_id = $user->id;
             $order->plan_id = $plan->id;
-            $period = $request->input('period');
-            $order->period = PlanService::getPeriodKey((string) $period);
+            $order->period = PlanService::getPeriodKey((string) $request->input('period'));
             $order->trade_no = Helper::guid();
-            $order->total_amount = $request->input('total_amount');
+            $order->total_amount = (int) $request->input('total_amount');
 
-            if (PlanService::getPeriodKey((string) $order->period) === Plan::PERIOD_RESET_TRAFFIC) {
+            // 保留管理员手填的最终金额，不再套用用户端的折扣和折抵。
+            $active = $user->plan_id && ($user->expired_at === null || $user->expired_at > time());
+            $samePlan = (int) $order->plan_id === (int) $user->plan_id;
+            if ($order->period === Plan::PERIOD_RESET_TRAFFIC) {
+                if (!$samePlan || !$userService->isAvailable($user)) {
+                    return $this->fail([400, '只能为用户当前有效的套餐分配流量重置包']);
+                }
                 $order->type = Order::TYPE_RESET_TRAFFIC;
-            } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id) {
+            } elseif ($active && !$samePlan) {
                 $order->type = Order::TYPE_UPGRADE;
-            } else if ($user->expired_at > time() && $order->plan_id == $user->plan_id) {
+            } elseif ($active) {
                 $order->type = Order::TYPE_RENEWAL;
             } else {
                 $order->type = Order::TYPE_NEW_PURCHASE;
@@ -238,15 +245,9 @@ class OrderController extends Controller
             $orderService->setInvite($user);
 
             if (!$order->save()) {
-                DB::rollBack();
-                return $this->fail([500, '订单创建失败']);
+                throw new ApiException('订单创建失败', 500);
             }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
-        }
-
-        return $this->success($order->trade_no);
+            return $this->success($order->trade_no);
+        });
     }
 }

@@ -7,6 +7,9 @@ use App\Models\MailLog;
 use App\Models\MailTemplate;
 use App\Services\MailService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Mail\Transport\ArrayTransport;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
@@ -53,5 +56,36 @@ final class MailLogTest extends TestCase
             'subject' => 'Notice',
             'error' => 'Delivery failed',
         ]);
+    }
+
+    public function test_worker_reuses_unchanged_transport_and_applies_new_and_cleared_mail_settings(): void
+    {
+        config([
+            'mail.driver' => 'array',
+            'mail.host' => 'default.example.test',
+            'mail.from.address' => 'default@example.test',
+        ]);
+        $hosts = $senders = [];
+        Mail::extend('array', function (array $config) use (&$hosts) {
+            $hosts[] = $config['host'];
+            return new ArrayTransport();
+        });
+        Event::listen(MessageSent::class, function (MessageSent $event) use (&$senders) {
+            $senders[] = $event->message->getFrom()[0]->getAddress();
+        });
+        foreach (['one', 'one', 'two', ''] as $name) {
+            admin_setting([
+                'email_host' => $name ? "$name.example.test" : '',
+                'email_from_address' => $name ? "$name@example.test" : '',
+            ]);
+            $result = MailService::sendEmail([
+                'template_value' => ['content' => 'Hello', 'name' => 'Site', 'url' => 'https://example.test'],
+            ] + self::MESSAGE);
+            $this->assertNull($result['error']);
+        }
+        $this->assertSame(['one.example.test', 'two.example.test', 'default.example.test'], $hosts);
+        $this->assertSame(['one@example.test', 'one@example.test', 'two@example.test', 'default@example.test'], $senders);
+        $this->assertSame('default.example.test', config('mail.host'));
+        $this->assertSame('default@example.test', config('mail.from.address'));
     }
 }

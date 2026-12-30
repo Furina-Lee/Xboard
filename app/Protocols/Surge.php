@@ -81,8 +81,9 @@ class Surge extends AbstractProtocol
         $config = subscribe_template('surge');
 
         // Subscription link
-        $subsDomain = request()->header('Host');
-        $subsURL = Helper::getSubscribeUrl($user['token'], $subsDomain ? 'https://' . $subsDomain : null);
+        $authority = request()->getHttpHost();
+        $subsURL = Helper::getSubscribeUrl($user['token'], $authority ? 'https://' . $authority : null);
+        $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: request()->getHost();
 
         $config = str_replace('$subs_link', $subsURL, $config);
         $config = str_replace('$subs_domain', $subsDomain, $config);
@@ -91,9 +92,8 @@ class Surge extends AbstractProtocol
 
         $upload = round($user['u'] / (1024 * 1024 * 1024), 2);
         $download = round($user['d'] / (1024 * 1024 * 1024), 2);
-        $useTraffic = $upload + $download;
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
-        $unusedTraffic = $totalTraffic - $useTraffic;
+        $unusedTraffic = round(max(0, $user['transfer_enable'] - $user['u'] - $user['d']) / (1024 ** 3), 2);
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
         $subscribeInfo = "title={$appName}订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);

@@ -136,9 +136,19 @@ class ServerSave extends FormRequest
         ],
     ];
 
+    protected function prepareForValidation(): void
+    {
+        foreach (['parent_id', 'machine_id'] as $field) {
+            if (in_array($this->input($field), [0, '0'], true)) {
+                $this->merge([$field => null]);
+            }
+        }
+    }
+
     private function getBaseRules(): array
     {
         return [
+            'id' => 'nullable|integer',
             'type' => 'required|in:' . implode(',', Server::VALID_TYPES),
             'spectific_key' => 'nullable|string',
             'code' => 'nullable|string',
@@ -146,8 +156,8 @@ class ServerSave extends FormRequest
             'name' => 'required|string',
             'group_ids' => 'nullable|array',
             'route_ids' => 'nullable|array',
-            'parent_id' => 'nullable|integer',
-            'machine_id' => 'nullable|integer',
+            'parent_id' => 'nullable|integer|different:id|exists:v2_server,id',
+            'machine_id' => 'nullable|integer|exists:v2_server_machine,id',
             'enabled' => 'nullable|boolean',
             'host' => 'required',
             'port' => 'required',
@@ -155,7 +165,7 @@ class ServerSave extends FormRequest
             'tags' => 'nullable|array',
             'excludes' => 'nullable|array',
             'ips' => 'nullable|array',
-            'rate' => 'required|numeric',
+            'rate' => 'required|numeric|min:0',
             'rate_time_enable' => 'nullable|boolean',
             'rate_time_ranges' => 'nullable|array',
             'custom_outbounds' => 'nullable|array',

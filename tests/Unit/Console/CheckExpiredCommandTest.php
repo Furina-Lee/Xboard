@@ -170,7 +170,7 @@ class CheckExpiredCommandTest extends TestCase
         for ($i = 0; $i < 500; $i++) {
             $rows[] = [
                 'email' => "batch{$i}@example.com", 'password' => 'fixture', 'uuid' => Helper::guid(true),
-                'token' => Helper::guid(true), 'group_id' => 2, 'expired_at' => $example->expired_at,
+                'token' => Helper::guid(), 'group_id' => 2, 'expired_at' => $example->expired_at,
                 'created_at' => time(), 'updated_at' => time(),
             ];
         }
@@ -198,7 +198,7 @@ class CheckExpiredCommandTest extends TestCase
             'email' => 'user' . uniqid() . '@example.com',
             'password' => 'fixture',
             'uuid' => Helper::guid(true),
-            'token' => Helper::guid(true),
+            'token' => Helper::guid(),
             'group_id' => $groupId,
             'expired_at' => $expiredAt,
             'transfer_enable' => 1073741824,

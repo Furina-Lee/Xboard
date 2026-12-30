@@ -15,6 +15,7 @@ use App\Utils\Helper;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
@@ -134,7 +135,8 @@ class EmailIdentityTest extends TestCase
         $this->createUser('José@example.com');
 
         $this->expectException(QueryException::class);
-        $this->createUser("Jose\u{0301}@EXAMPLE.COM");
+        // Roll back the expected violation to a savepoint, including on PostgreSQL.
+        DB::transaction(fn () => $this->createUser("Jose\u{0301}@EXAMPLE.COM"));
     }
 
     public function test_email_lookup_uses_the_same_normalization_as_storage(): void

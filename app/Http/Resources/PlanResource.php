@@ -4,7 +4,6 @@
 namespace App\Http\Resources;
 
 use App\Models\Plan;
-use App\Services\PlanService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -43,7 +42,7 @@ class PlanResource extends JsonResource
     /**
      * Get transformed period prices using Plan mapping
      *
-     * @return array<string, float|null>
+     * @return array<string, int|null>
      */
     protected function getPeriodPrices(): array
     {
@@ -52,7 +51,7 @@ class PlanResource extends JsonResource
                 $price = $this->resource['prices'][$newPeriod] ?? null;
                 return [
                     $legacyPeriod => $price !== null
-                        ? (float) $price * self::PRICE_MULTIPLIER
+                        ? (int) round((float) $price * self::PRICE_MULTIPLIER)
                         : null
                 ];
             })

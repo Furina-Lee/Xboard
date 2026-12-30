@@ -7,7 +7,7 @@ import { usePlans } from '../../../lib/catalog';
 import { copyText, formatBytes, formatCents, formatDate } from '../../../lib/format';
 import { GIFT_CARD_TYPES, GIFT_CODE_STATUS, type GiftCardCode, type GiftCardRewards, type GiftCardTemplate, type GiftCardUsage } from '../../../lib/types';
 import { DataTable, Pagination, type Column } from '../../../components/DataTable';
-import { Badge, Button, Card, Empty, Input, Menu, PageHeader, Select, Spinner, Switch, Tabs } from '../../../components/ui';
+import { Badge, Button, Card, Empty, Input, LoadFailure, Menu, PageHeader, Select, Spinner, Switch, Tabs } from '../../../components/ui';
 import { useFeedback } from '../../../components/feedback';
 import { LineChart } from '../../../components/LineChart';
 import { TemplateForm } from './TemplateForm';
@@ -16,6 +16,7 @@ import { GenerateModal } from './GenerateModal';
 type Tab = 'templates' | 'codes' | 'usages' | 'stats';
 /** 批次号形如 batch_6b1cabb538007，列表里只显示后半段 */
 const shortBatch = (b: string) => b.replace(/^batch_/, '').slice(-8);
+const partiallyUsed = (code: GiftCardCode) => code.status === 1 && code.usage_count > 0 && code.usage_count < code.max_usage;
 
 interface LaravelPage<T> { data: T[]; total: number; current_page: number; last_page: number }
 
@@ -130,8 +131,8 @@ function CodesTab({ templates, batch, setBatch, onGenerate, tick }: { templates:
   const [tid, setTid] = useState('');
   const [status, setStatus] = useState('');
   const body = { page, per_page: pageSize, ...(tid ? { template_id: Number(tid) } : {}), ...(status !== '' ? { status: Number(status) } : {}), ...(batch ? { batch_id: batch } : {}) };
-  const { data, loading, reload } = useAsync((signal) => api.post<LaravelPage<GiftCardCode>>('/gift-card/codes', body, { signal }), [JSON.stringify(body), tick]);
-  const rows = data?.data ?? [];
+  const { data, loading, error, reload } = useAsync((signal) => api.post<LaravelPage<GiftCardCode>>('/gift-card/codes', body, { signal }), [JSON.stringify(body), tick]);
+  const rows = loading || error ? [] : data?.data ?? [];
   const tname = (c: GiftCardCode) => c.template?.name ?? templates.find((t) => t.id === c.template_id)?.name ?? `#${c.template_id}`;
 
   const toggle = async (c: GiftCardCode, action: 'enable' | 'disable') => {
@@ -177,7 +178,9 @@ function CodesTab({ templates, batch, setBatch, onGenerate, tick }: { templates:
       ),
     },
     { key: 'template', title: '模板', render: (c) => <span className="ellipsis" style={{ maxWidth: 180, display: 'inline-block' }}>{tname(c)}</span> },
-    { key: 'status', title: '状态', render: (c) => <Badge tone={GIFT_CODE_STATUS[c.status]?.tone ?? 'neutral'} dot>{GIFT_CODE_STATUS[c.status]?.label ?? c.status}</Badge> },
+    { key: 'status', title: '状态', render: (c) => partiallyUsed(c)
+      ? <Badge tone="info" dot>部分使用</Badge>
+      : <Badge tone={GIFT_CODE_STATUS[c.status]?.tone ?? 'neutral'} dot>{GIFT_CODE_STATUS[c.status]?.label ?? c.status}</Badge> },
     { key: 'usage', title: '已用 / 可用', align: 'right', render: (c) => <span className="num">{c.usage_count} / {c.max_usage}</span> },
     { key: 'user', title: '使用者', hideOnMobile: true, render: (c) => (c.user ? <Link to={`/users?q=${encodeURIComponent(c.user.email)}`}>{c.user.email}</Link> : <span className="muted">-</span>) },
     { key: 'expires', title: '过期时间', hideOnMobile: true, render: (c) => <span className="small">{c.expires_at ? formatDate(c.expires_at) : <span className="muted">长期有效</span>}</span> },
@@ -185,7 +188,9 @@ function CodesTab({ templates, batch, setBatch, onGenerate, tick }: { templates:
       key: 'batch',
       title: '批次',
       hideOnMobile: true,
-      render: (c) => <button type="button" className="chip-btn mono" title="只看这个批次" onClick={() => { setBatch(c.batch_id); setPage(1); }}>{shortBatch(c.batch_id)}</button>,
+      render: ({ batch_id: id }) => id
+        ? <button type="button" className="chip-btn mono" title="只看这个批次" onClick={() => { setBatch(id); setPage(1); }}>{shortBatch(id)}</button>
+        : <span className="muted">-</span>,
     },
     {
       key: 'actions',
@@ -194,11 +199,11 @@ function CodesTab({ templates, batch, setBatch, onGenerate, tick }: { templates:
       render: (c) => (
         <Menu items={[
           { label: '复制兑换码', icon: <Copy size={15} />, onClick: () => copy(c.code) },
-          ...(c.status === 0 ? [{ label: '禁用', icon: <Ban size={15} />, onClick: () => toggle(c, 'disable') }] : []),
+          ...(c.status === 0 || partiallyUsed(c) ? [{ label: '禁用', icon: <Ban size={15} />, onClick: () => toggle(c, 'disable') }] : []),
           ...(c.status === 3 ? [{ label: '启用', icon: <CheckCircle2 size={15} />, onClick: () => toggle(c, 'enable') }] : []),
-          { label: '导出该批次', icon: <Download size={15} />, onClick: () => exportBatch(c.batch_id) },
+          { label: '导出该批次', icon: <Download size={15} />, hidden: !c.batch_id, onClick: () => { if (c.batch_id) void exportBatch(c.batch_id); } },
           { divider: true, label: '' },
-          { label: '删除', icon: <Trash2 size={15} />, danger: true, onClick: () => drop(c), disabled: c.status === 1 },
+          { label: '删除', icon: <Trash2 size={15} />, danger: true, onClick: () => drop(c), disabled: c.status === 1 || c.usage_count > 0 },
         ]} />
       ),
     },
@@ -216,21 +221,23 @@ function CodesTab({ templates, batch, setBatch, onGenerate, tick }: { templates:
           <option value="">全部状态</option>
           {Object.entries(GIFT_CODE_STATUS).map(([v, s]) => <option key={v} value={v}>{s.label}</option>)}
         </Select>
-        {batch && <span className="filter-pill">批次 {shortBatch(batch)}<button type="button" aria-label="取消批次筛选" onClick={() => setBatch('')}>×</button></span>}
+        {batch && <span className="filter-pill">批次 {shortBatch(batch)}<button type="button" aria-label="取消批次筛选" onClick={() => { setBatch(''); setPage(1); }}>×</button></span>}
         {filtered && <Button variant="ghost" size="sm" icon={<X size={14} />} onClick={() => { setTid(''); setStatus(''); setBatch(''); setPage(1); }}>清除筛选</Button>}
         <span className="toolbar-spacer" />
         {batch && <Button size="sm" icon={<Download size={15} />} onClick={() => exportBatch(batch)}>导出本批次</Button>}
-        <Button variant="primary" size="sm" icon={<KeyRound size={15} />} onClick={onGenerate}>生成兑换码</Button>
+        <Button variant="primary" size="sm" icon={<KeyRound size={15} />} onClick={onGenerate} disabled={!templates.some((t) => t.status)}>生成兑换码</Button>
       </div>
       <DataTable
         columns={columns}
         rows={rows}
         rowKey={(c) => c.id}
         loading={loading}
-        rowClassName={(c) => (c.status === 0 ? undefined : 'is-muted')}
+        error={error}
+        onRetry={reload}
+        rowClassName={(c) => (c.status === 0 || partiallyUsed(c) ? undefined : 'is-muted')}
         empty={<Empty title={filtered ? '没有匹配的兑换码' : '还没有兑换码'} icon={<Ticket size={22} />} />}
       />
-      <Pagination page={page} pageSize={pageSize} total={data?.total ?? 0} onChange={(p, s) => { setPage(p); setPageSize(s); }} />
+      <Pagination page={page} pageSize={pageSize} total={error ? 0 : data?.total ?? 0} onChange={(p, s) => { setPage(p); setPageSize(s); }} />
     </>
   );
 }
@@ -242,7 +249,7 @@ function UsagesTab({ templates }: { templates: GiftCardTemplate[] }) {
   const [pageSize, setPageSize] = useState(20);
   const [tid, setTid] = useState('');
   const body = { page, per_page: pageSize, ...(tid ? { template_id: Number(tid) } : {}) };
-  const { data, loading } = useAsync((signal) => api.post<LaravelPage<GiftCardUsage>>('/gift-card/usages', body, { signal }), [JSON.stringify(body)]);
+  const { data, loading, error, reload } = useAsync((signal) => api.post<LaravelPage<GiftCardUsage>>('/gift-card/usages', body, { signal }), [JSON.stringify(body)]);
   const columns: Column<GiftCardUsage>[] = [
     { key: 'user', title: '用户', primary: true, render: (u) => (u.user_email ? <Link to={`/users?q=${encodeURIComponent(u.user_email)}`}>{u.user_email}</Link> : <span className="muted">-</span>) },
     { key: 'code', title: '兑换码', render: (u) => <code className="code-chip">{u.code}</code> },
@@ -274,8 +281,8 @@ function UsagesTab({ templates }: { templates: GiftCardTemplate[] }) {
           {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </Select>
       </div>
-      <DataTable columns={columns} rows={data?.data ?? []} rowKey={(u) => u.id} loading={loading} empty={<Empty title="还没有兑换记录" icon={<Gift size={22} />} />} />
-      <Pagination page={page} pageSize={pageSize} total={data?.total ?? 0} onChange={(p, s) => { setPage(p); setPageSize(s); }} />
+      <DataTable columns={columns} rows={error || loading ? [] : data?.data ?? []} rowKey={(u) => u.id} loading={loading} error={error} onRetry={reload} empty={<Empty title="还没有兑换记录" icon={<Gift size={22} />} />} />
+      <Pagination page={page} pageSize={pageSize} total={error ? 0 : data?.total ?? 0} onChange={(p, s) => { setPage(p); setPageSize(s); }} />
     </>
   );
 }
@@ -287,7 +294,7 @@ function dayStr(d: Date) {
 function StatsTab() {
   const [start, setStart] = useState(() => dayStr(new Date(Date.now() - 30 * 86400000)));
   const [end, setEnd] = useState(() => dayStr(new Date()));
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.post<{ data: { total_stats: Record<string, number>; daily_usages: Array<{ date: string; count: number }>; type_stats: Array<{ template_name: string; type_name: string; count: number }> } }>('/gift-card/statistics', { start_date: start, end_date: end }, { signal }).then((r) => r.data),
     [start, end],
   );
@@ -298,14 +305,14 @@ function StatsTab() {
     const values: number[] = [];
     const s = new Date(`${start}T00:00:00`);
     const e = new Date(`${end}T00:00:00`);
-    for (let d = s; d <= e && labels.length < 400; d = new Date(d.getTime() + 86400000)) {
+    for (let d = s; d <= e && labels.length < 400; d.setDate(d.getDate() + 1)) {
       const k = dayStr(d);
-      labels.push(k.slice(5));
+      labels.push(k);
       values.push(map.get(k) ?? 0);
     }
-    return { labels, values };
+    return { labels, values, truncated: labels.length === 400 && labels[399] !== end };
   }, [data, start, end]);
-  if (!data) return loading ? <Spinner /> : <Empty title="加载失败" />;
+  if (!data) return loading ? <Spinner /> : <Empty title="加载失败" action={<Button onClick={reload}>重试</Button>} />;
   const t = data.total_stats;
   const maxType = Math.max(1, ...data.type_stats.map((x) => Number(x.count)));
   return (
@@ -318,7 +325,12 @@ function StatsTab() {
         <div className="kpi-mini"><span>兑换记录</span><b>{t.usages_count}</b></div>
       </div>
       <Card title="每日兑换量" extra={<div className="row date-range" style={{ gap: 6 }}><Input type="date" value={start} max={end} onChange={(e) => e.target.value && setStart(e.target.value)} aria-label="开始日期" /><span className="muted">至</span><Input type="date" value={end} min={start} onChange={(e) => e.target.value && setEnd(e.target.value)} aria-label="结束日期" /></div>}>
-        <LineChart labels={series.labels} series={[{ name: '兑换次数', color: 'var(--chart-1)', values: series.values }]} height={240} format={(v) => (Number.isInteger(v) ? String(v) : '')} />
+        {loading ? <Spinner /> : error ? <Empty title="兑换统计加载失败" action={<Button onClick={reload}>重试</Button>} /> : (
+          <>
+            {series.truncated && <p className="muted">图表仅显示所选范围的前 400 天。</p>}
+            <LineChart labels={series.labels} series={[{ name: '兑换次数', color: 'var(--chart-1)', values: series.values }]} height={240} format={(v) => (Number.isInteger(v) ? String(v) : '')} />
+          </>
+        )}
       </Card>
       <Card title="按模板统计">
         {data.type_stats.length === 0 ? <Empty title="还没有兑换记录" /> : (
@@ -339,10 +351,11 @@ function StatsTab() {
 
 export default function GiftCardsPage() {
   const [sp, setSp] = useSearchParams();
-  const tab = (sp.get('tab') as Tab) || 'templates';
+  const requestedTab = sp.get('tab');
+  const tab: Tab = requestedTab === 'codes' || requestedTab === 'usages' || requestedTab === 'stats' ? requestedTab : 'templates';
   const setTab = (t: Tab) => setSp(t === 'templates' ? {} : { tab: t }, { replace: true });
-  const { data, loading, reload } = useAsync((signal) => api.post<LaravelPage<GiftCardTemplate>>('/gift-card/templates', { page: 1, per_page: 1000 }, { signal }).then((r) => r.data), []);
-  const templates = useMemo(() => data ?? [], [data]);
+  const { data, loading, error, reload } = useAsync((signal) => api.post<LaravelPage<GiftCardTemplate>>('/gift-card/templates', { page: 1, per_page: 1000 }, { signal }).then((r) => r.data), []);
+  const templates = useMemo(() => error ? [] : data ?? [], [data, error]);
   const [generating, setGenerating] = useState<number | 'any' | null>(null);
   const [batch, setBatch] = useState('');
   const [tick, setTick] = useState(0);
@@ -358,8 +371,9 @@ export default function GiftCardsPage() {
         <div className="card-tabs">
           <Tabs value={tab} onChange={setTab} items={[{ value: 'templates', label: '模板' }, { value: 'codes', label: '兑换码' }, { value: 'usages', label: '兑换记录' }, { value: 'stats', label: '统计' }]} />
         </div>
-        {tab === 'templates' && <TemplatesTab templates={templates} loading={loading} reload={reload} onGenerate={(id) => setGenerating(id)} />}
-        {tab === 'codes' && <CodesTab templates={templates} batch={batch} setBatch={setBatch} onGenerate={() => setGenerating('any')} tick={tick} />}
+        {error && tab !== 'stats' ? <LoadFailure title="礼品卡模板加载失败" error={error} onRetry={reload} /> : null}
+        {tab === 'templates' && !error && <TemplatesTab templates={templates} loading={loading} reload={reload} onGenerate={(id) => setGenerating(id)} />}
+        {tab === 'codes' && <CodesTab key={tick} templates={templates} batch={batch} setBatch={setBatch} onGenerate={() => setGenerating('any')} tick={tick} />}
         {tab === 'usages' && <UsagesTab templates={templates} />}
         {tab === 'stats' && <StatsTab />}
       </Card>
@@ -370,7 +384,7 @@ export default function GiftCardsPage() {
           onClose={() => setGenerating(null)}
           onDone={(b) => {
             setGenerating(null);
-            if (b) setBatch(b);
+            setBatch(b ?? '');
             setTick((x) => x + 1);
             setTab('codes');
           }}

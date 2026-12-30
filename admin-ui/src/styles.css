@@ -9,6 +9,7 @@
 /* ---------- 主题变量 ---------- */
 :root,
 :root[data-theme='soft'] {
+  --xboard-admin-style-ready: 1;
   --bg: #f5f6fb;
   --surface: #ffffff;
   --surface-2: #f6f7fb;
@@ -298,7 +299,8 @@ button { font: inherit; color: inherit; }
 .page-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* ---------- 按钮 ---------- */
-.btn {
+.btn,
+.plugin-list .plugin-actions > button:not(.btn, .icon-btn) {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 36px; padding: 0 15px; border-radius: var(--radius-sm); border: 1px solid transparent;
   font-size: 13.5px; font-weight: 550; cursor: pointer; white-space: nowrap;
@@ -306,14 +308,19 @@ button { font: inherit; color: inherit; }
 }
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; }
+.btn-sm,
+.plugin-list .plugin-actions > button:not(.btn, .icon-btn) { height: 30px; padding: 0 11px; font-size: 12.5px; }
 .btn-block { width: 100%; }
 .btn-primary { background: var(--accent-grad); color: var(--on-accent); box-shadow: 0 6px 16px -8px color-mix(in srgb, var(--accent) 80%, transparent); }
 @media (hover: hover) { .btn-primary:hover:not(:disabled) { background: var(--accent-grad-hover); } }
 .btn-secondary { background: var(--surface); border-color: var(--border-strong); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03); }
 @media (hover: hover) { .btn-secondary:hover:not(:disabled) { background: var(--surface-hover); } }
-.btn-ghost { background: transparent; color: var(--text-2); }
-@media (hover: hover) { .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); } }
+.btn-ghost,
+.plugin-list .plugin-actions > button:not(.btn, .icon-btn) { background: transparent; color: var(--text-2); }
+@media (hover: hover) {
+  .btn-ghost:hover:not(:disabled),
+  .plugin-list .plugin-actions > button:not(.btn, .icon-btn):hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+}
 .btn-danger { background: var(--danger); color: #fff; }
 @media (hover: hover) { .btn-danger:hover:not(:disabled) { background: var(--danger-hover); } }
 .btn-danger-ghost { background: transparent; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
@@ -973,7 +980,11 @@ button.kpi-mini { cursor: pointer; transition: border-color 0.15s, transform 0.1
 .plugin-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .plugin-main b { font-size: 14.5px; }
 .plugin-desc { margin: 0; font-size: 13px; color: var(--text-2); }
-.plugin-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.plugin-main { overflow-wrap: anywhere; }
+.plugin-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; max-width: 50%; }
+/* Keep plugin-provided buttons in the same row and preserve their own click handlers. */
+.plugin-list .plugin-actions > button:not(.btn, .icon-btn) { min-height: 0; max-width: 100%; margin: 0; font-family: inherit; }
+.plugin-list [data-plugin-enabled="false"] .plugin-actions > button:not(.btn, .icon-btn) { display: none; }
 .plugin-config-actions { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
 .plugin-config-actions-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .plugin-config-actions-head div { display: flex; flex-direction: column; gap: 3px; }
@@ -1118,7 +1129,7 @@ button.kpi-mini { cursor: pointer; transition: border-color 0.15s, transform 0.1
   .settings-nav li { flex: none; }
   .settings-nav button span { white-space: nowrap; }
   .plugin-list > li { flex-wrap: wrap; }
-  .plugin-actions { width: 100%; justify-content: flex-end; }
+  .plugin-actions { width: 100%; max-width: 100%; }
 }
 @media (max-width: 640px) {
   .pay-grid, .theme-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1177,7 +1188,8 @@ html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
   .drawer .input, .drawer .textarea, .drawer select { min-width: 0; max-width: 100%; }
   /* 触控区域：看得见的部分尽量不变，热区放大到 44px 左右 */
   .btn { height: 40px; }
-  .btn-sm { height: 36px; }
+  .btn-sm,
+  .plugin-list .plugin-actions > button:not(.btn, .icon-btn) { height: 36px; }
   .icon-btn, .topbar .icon-btn { width: 40px; height: 40px; }
   .icon-btn-xs { width: 32px; height: 32px; }
   .icon-btn, .chip-btn, .toast-close { position: relative; }

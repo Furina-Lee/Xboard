@@ -19,12 +19,16 @@ class GroupController extends Controller
             ->withCount('users')
             ->get();
 
-        // 只在需要时手动加载server_count
-        $serverGroups->each(function ($group) {
-            $group->setAttribute('server_count', $group->server_count);
-        });
-
-        return $this->success($serverGroups);
+        $counts = [];
+        foreach (Server::select('id', 'group_ids')->lazyById(500) as $server) {
+            // A group stored as both 1 and "1" still represents one node.
+            foreach (array_unique($server->group_ids ?? []) as $id) {
+                $counts[$id] = ($counts[$id] ?? 0) + 1;
+            }
+        }
+        return $this->success($serverGroups->map(fn (ServerGroup $group) =>
+            $group->toArray() + ['server_count' => $counts[$group->id] ?? 0]
+        ));
     }
 
     public function save(Request $request)
@@ -35,6 +39,9 @@ class GroupController extends Controller
 
         if ($request->input('id')) {
             $serverGroup = ServerGroup::find($request->input('id'));
+            if (!$serverGroup) {
+                return $this->fail([404, '权限组已删除或不存在']);
+            }
         } else {
             $serverGroup = new ServerGroup();
         }

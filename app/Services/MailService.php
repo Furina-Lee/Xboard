@@ -8,7 +8,6 @@ use App\Models\MailTemplate;
 use App\Models\User;
 use App\Utils\CacheKey;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
@@ -22,7 +21,7 @@ class MailService
         }
 
         return (string) preg_replace_callback('/\{\{\s*([a-zA-Z0-9_.-]+)(?:\|([^}]*))?\s*\}\}/', function ($m) use ($vars) {
-            $key = $m[1] ?? '';
+            $key = $m[1];
             $default = array_key_exists(2, $m) ? trim((string) $m[2]) : null;
 
             if (!array_key_exists($key, $vars) || $vars[$key] === null || $vars[$key] === '') {
@@ -68,14 +67,14 @@ class MailService
             'skipped' => 0,
         ];
 
-        User::select('id', 'email', 'expired_at', 'transfer_enable', 'u', 'd', 'remind_expire', 'remind_traffic')
+        User::select('id', 'email', 'expired_at', 'transfer_enable', 'u', 'd', 'remind_expire', 'remind_traffic', 'banned')
             ->where(function ($query) {
                 $query->where('remind_expire', true)
                     ->orWhere('remind_traffic', true);
             })
             ->where('banned', false)
             ->whereNotNull('email')
-            ->chunk($chunkSize, function ($users) use (&$statistics, $progressCallback) {
+            ->chunkById($chunkSize, function ($users) use (&$statistics, $progressCallback) {
                 $this->processUserChunk($users, $statistics);
 
                 if ($progressCallback) {
@@ -102,15 +101,13 @@ class MailService
                 $emailsSent = 0;
 
                 // 检查并发送过期提醒
-                if ($user->remind_expire && $this->shouldSendExpireRemind($user)) {
-                    $this->remindExpire($user);
+                if ($this->remindExpire($user)) {
                     $statistics['expire_emails']++;
                     $emailsSent++;
                 }
 
                 // 检查并发送流量提醒
-                if ($user->remind_traffic && $this->shouldSendTrafficRemind($user)) {
-                    $this->remindTraffic($user);
+                if ($this->remindTraffic($user)) {
                     $statistics['traffic_emails']++;
                     $emailsSent++;
                 }
@@ -136,15 +133,12 @@ class MailService
      */
     private function shouldSendExpireRemind(User $user): bool
     {
-        if ($user->expired_at === NULL) {
+        if (!$user->remind_expire || $user->banned || $user->expired_at === null) {
             return false;
         }
         $expiredAt = $user->expired_at;
         $now = time();
-        if (($expiredAt - 86400) < $now && $expiredAt > $now) {
-            return true;
-        }
-        return false;
+        return $expiredAt > $now && $expiredAt <= $now + 86400;
     }
 
     /**
@@ -152,74 +146,122 @@ class MailService
      */
     private function shouldSendTrafficRemind(User $user): bool
     {
-        if ($user->transfer_enable <= 0) {
+        if (!$user->remind_traffic || $user->banned || $user->transfer_enable <= 0
+            || ($user->expired_at !== null && $user->expired_at <= time())) {
             return false;
         }
 
         $usedBytes = $user->u + $user->d;
-        $usageRatio = $usedBytes / $user->transfer_enable;
-
-        // 流量使用超过80%时发送提醒
-        return $usageRatio >= 0.8;
+        return $usedBytes >= 0.8 * $user->transfer_enable && $usedBytes < $user->transfer_enable;
     }
 
-    public function remindTraffic(User $user)
+    public function remindTraffic(User $user): bool
     {
-        if (!$user->remind_traffic)
-            return;
-        if (!$this->remindTrafficIsWarnValue($user->u, $user->d, $user->transfer_enable))
-            return;
+        if (!$this->shouldSendTrafficRemind($user)) {
+            return false;
+        }
         $flag = CacheKey::get('LAST_SEND_EMAIL_REMIND_TRAFFIC', $user->id);
-        if (Cache::get($flag))
-            return;
-        if (!Cache::put($flag, 1, 24 * 3600))
-            return;
-
-        SendEmailJob::dispatch([
-            'email' => $user->email,
-            'subject' => __('The traffic usage in :app_name has reached 80%', [
-                'app_name' => admin_setting('app_name', 'XBoard')
-            ]),
-            'template_name' => 'remindTraffic',
-            'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
-                'url' => admin_setting('app_url')
-            ]
-        ]);
+        return $this->queueReminder($user, $flag, 'remindTraffic', __('The traffic usage in :app_name has reached 80%', [
+            'app_name' => admin_setting('app_name', 'XBoard')
+        ]));
     }
 
-    public function remindExpire(User $user)
+    public function remindExpire(User $user): bool
     {
         if (!$this->shouldSendExpireRemind($user)) {
-            return;
+            return false;
         }
-
-        SendEmailJob::dispatch([
-            'email' => $user->email,
-            'subject' => __('The service in :app_name is about to expire', [
-                'app_name' => admin_setting('app_name', 'XBoard')
-            ]),
-            'template_name' => 'remindExpire',
-            'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
-                'url' => admin_setting('app_url')
-            ]
-        ]);
+        $flag = CacheKey::get('LAST_SEND_EMAIL_REMIND_EXPIRE', "{$user->id}_{$user->expired_at}");
+        return $this->queueReminder($user, $flag, 'remindExpire', __('The service in :app_name is about to expire', [
+            'app_name' => admin_setting('app_name', 'XBoard')
+        ]));
     }
 
-    private function remindTrafficIsWarnValue($u, $d, $transfer_enable)
+    private function queueReminder(User $user, string $flag, string $template, string $subject): bool
     {
-        $ud = $u + $d;
-        if (!$ud)
+        if (!Cache::add($flag, 1, 86400)) {
             return false;
-        if (!$transfer_enable)
-            return false;
-        $percentage = ($ud / $transfer_enable) * 100;
-        if ($percentage < 80)
-            return false;
-        if ($percentage >= 100)
-            return false;
+        }
+        try {
+            SendEmailJob::dispatch([
+                'email' => $user->email,
+                'subject' => $subject,
+                'template_name' => $template,
+                'template_value' => [
+                    'name' => admin_setting('app_name', 'XBoard'),
+                    'url' => self::reminderUrl()
+                ]
+            ]);
+        } catch (\Throwable $error) {
+            Cache::forget($flag);
+            throw $error;
+        }
         return true;
+    }
+
+    private static function reminderUrl(): string
+    {
+        // Scheduled mail has no browser origin. Never send Laravel's default
+        // localhost as the renewal target when no public address is configured.
+        $site = trim((string) admin_setting('app_url', ''));
+        if ($site === '') {
+            $site = trim((string) config('app.url'));
+            $host = strtolower((string) parse_url($site, PHP_URL_HOST));
+            if (in_array($host, ['', 'localhost', '127.0.0.1', '0.0.0.0', '[::1]'], true)) {
+                return '';
+            }
+        }
+        return rtrim($site, '/');
+    }
+
+    /**
+     * Keep the default Laravel mailer untouched. A long-lived worker can receive
+     * jobs before and after a panel SMTP change, including clearing the override.
+     */
+    private static function mailer(): object
+    {
+        $key = 'xboard.panel_mailer';
+        $host = trim((string) admin_setting('email_host', ''));
+        if ($host === '') {
+            app()->forgetInstance($key);
+            return Mail::getFacadeRoot();
+        }
+
+        $config = config('mail');
+        $config['host'] = $host;
+        $port = admin_setting('email_port');
+        $config['port'] = blank($port) ? ($config['port'] ?? 587) : $port;
+        if (!filter_var($config['port'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]])) {
+            throw new \InvalidArgumentException('SMTP 端口必须是 1 至 65535 之间的整数');
+        }
+        $config['port'] = (int) $config['port'];
+        foreach (['encryption', 'username', 'password'] as $field) {
+            $config[$field] = admin_setting("email_$field", $config[$field] ?? null);
+        }
+        $config['from'] = [
+            'address' => admin_setting('email_from_address') ?: config('mail.from.address'),
+            'name' => admin_setting('app_name', 'XBoard'),
+        ];
+        if ($config['encryption'] === 'ssl') {
+            $config['scheme'] = 'smtps';
+        }
+
+        $cached = app()->bound($key) ? app($key) : null;
+        if ($cached && $cached['config'] === $config) {
+            return $cached['mailer'];
+        }
+        $mailer = Mail::build($config);
+        $mailer->alwaysFrom($config['from']['address'], $config['from']['name']);
+        foreach (['reply_to' => 'alwaysReplyTo', 'to' => 'alwaysTo'] as $field => $method) {
+            if (isset($config[$field]['address'])) {
+                $mailer->{$method}($config[$field]['address'], $config[$field]['name'] ?? null);
+            }
+        }
+        if (isset($config['return_path']['address'])) {
+            $mailer->alwaysReturnPath($config['return_path']['address']);
+        }
+        app()->instance($key, compact('config', 'mailer'));
+        return $mailer;
     }
 
     /**
@@ -239,15 +281,6 @@ class MailService
      */
     public static function sendEmail(array $params)
     {
-        if (admin_setting('email_host')) {
-            Config::set('mail.host', admin_setting('email_host', config('mail.host')));
-            Config::set('mail.port', admin_setting('email_port', config('mail.port')));
-            Config::set('mail.encryption', admin_setting('email_encryption', config('mail.encryption')));
-            Config::set('mail.username', admin_setting('email_username', config('mail.username')));
-            Config::set('mail.password', admin_setting('email_password', config('mail.password')));
-            Config::set('mail.from.address', admin_setting('email_from_address', config('mail.from.address')));
-            Config::set('mail.from.name', admin_setting('app_name', 'XBoard'));
-        }
         $email = $params['email'];
         $subject = $params['subject'];
         $templateName = $params['template_name'];
@@ -282,19 +315,21 @@ class MailService
         }
 
         try {
+            $mailer = self::mailer();
             if ($dbTemplate) {
                 $renderVars = self::buildSafeVars($templateValue);
-                $renderedSubject = self::renderPlaceholders($dbTemplate->subject, $renderVars);
+                // The subject is plain text. HTML entities belong only in the message body.
+                $renderedSubject = self::renderPlaceholders($dbTemplate->subject, $templateValue);
                 $renderedContent = self::renderPlaceholders($dbTemplate->content, $renderVars);
                 $subject = $renderedSubject ?: $subject;
 
-                Mail::html($renderedContent, function ($message) use ($email, $subject) {
+                $mailer->html($renderedContent, function ($message) use ($email, $subject) {
                     $message->to($email)->subject($subject);
                 });
                 $params['template_name'] = 'db:' . $templateName;
             } else {
                 $params['template_name'] = 'mail.default.' . $templateName;
-                Mail::send(
+                $mailer->send(
                     $params['template_name'],
                     $params['template_value'],
                     function ($message) use ($email, $subject) {

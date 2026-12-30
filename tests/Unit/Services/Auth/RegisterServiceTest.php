@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Services\Auth;
 
+use App\Models\InviteCode;
 use App\Models\User;
 use App\Services\Auth\RegisterService;
 use App\Services\UserService;
@@ -10,6 +11,7 @@ use App\Utils\Helper;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 class RegisterServiceTest extends TestCase
@@ -84,6 +86,9 @@ class RegisterServiceTest extends TestCase
 
     public function test_register_handles_a_concurrent_duplicate_email_insert(): void
     {
+        Queue::fake();
+        admin_setting(['invite_force' => 1, 'invite_never_expire' => 0]);
+        $invite = $this->invite();
         $email = 'race@example.com';
         Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), 123456, 300);
 
@@ -114,11 +119,39 @@ class RegisterServiceTest extends TestCase
         [$success, $result] = $this->service->register($this->makeRequest([
             'email' => $email,
             'email_code' => '123456',
+            'invite_code' => $invite->code,
         ]));
 
         $this->assertFalse($success);
         $this->assertSame(400201, $result[0]);
         $this->assertSame(1, User::byEmail($email)->count());
+        $this->assertFalse($invite->fresh()->status);
+    }
+
+    public function test_successful_registration_consumes_only_single_use_invitations(): void
+    {
+        Queue::fake();
+        admin_setting(['invite_force' => 1, 'email_verify' => 0]);
+        foreach ([0, 1] as $reusable) {
+            admin_setting(['invite_never_expire' => $reusable]);
+            $invite = $this->invite();
+            [$success, $user] = $this->service->register($this->makeRequest([
+                'email' => "invite-$reusable@example.test",
+                'invite_code' => $invite->code,
+            ]));
+            $this->assertTrue($success);
+            $this->assertEquals($invite->user_id, $user->fresh()->invite_user_id);
+            $this->assertSame(!$reusable, $invite->fresh()->status);
+        }
+    }
+
+    private function invite(): InviteCode
+    {
+        $invite = new InviteCode();
+        $invite->user_id = 1234;
+        $invite->code = Helper::guid();
+        $invite->save();
+        return $invite;
     }
 
     private function makeRequest(array $overrides = []): Request

@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Copy, XCircle } from 'lucide-react';
 import { Drawer, useFeedback } from '../../components/feedback';
-import { Badge, Button, Empty, KV, Spinner } from '../../components/ui';
+import { Badge, Button, Empty, KV, LoadFailure, Spinner } from '../../components/ui';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { copyText, formatCents, formatDate } from '../../lib/format';
@@ -11,12 +11,12 @@ import { useOrderActions } from './actions';
 export function OrderDrawer({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
   const fb = useFeedback();
   const navigate = useNavigate();
-  const { data, loading, reload } = useAsync((signal) => api.post<{ data: Order }>('/order/detail', { id }, { signal }).then((r) => r.data), [id]);
+  const { data, loading, reload, error } = useAsync((signal) => api.post<{ data: Order }>('/order/detail', { id }, { signal }).then((r) => r.data), [id]);
   const actions = useOrderActions(() => {
     reload();
     onChanged();
   });
-  const o = data;
+  const o = !error && data?.id === id ? data : null;
 
   return (
     <Drawer
@@ -45,7 +45,7 @@ export function OrderDrawer({ id, onClose, onChanged }: { id: number; onClose: (
       }
     >
       {!o ? (
-        loading ? <Spinner /> : <Empty title="订单不存在" />
+        loading ? <Spinner /> : error ? <LoadFailure title="订单详情加载失败" error={error} onRetry={reload} /> : <Empty title="订单不存在" />
       ) : (
         <>
           <div className="row" style={{ gap: 8, marginBottom: 8 }}>

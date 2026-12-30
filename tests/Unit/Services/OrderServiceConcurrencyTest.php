@@ -7,9 +7,13 @@ use App\Models\GiftCardCode;
 use App\Models\GiftCardTemplate;
 use App\Models\Order;
 use App\Models\Plan;
+use App\Models\TrafficResetLog;
 use App\Models\User;
 use App\Services\GiftCardService;
 use App\Services\OrderService;
+use App\Services\PlanService;
+use App\Services\TrafficResetService;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -66,6 +70,146 @@ class OrderServiceConcurrencyTest extends TestCase
         $this->assertSame(1, $user->reset_count);
         $this->assertSame(Order::STATUS_COMPLETED, Order::findOrFail($order->id)->status);
         $this->assertLessThan($before + (45 * 86400), $user->expired_at);
+    }
+
+    public function test_new_order_event_and_initial_plan_activation_reset_the_same_usage_only_once(): void
+    {
+        admin_setting(['new_order_event_id' => 1]);
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['u' => 11, 'd' => 21]);
+        $order = $this->makeOrder($user, $plan, ['status' => Order::STATUS_PROCESSING]);
+        (new OrderService($order))->open();
+        $user->refresh();
+        $this->assertSame(1, $user->reset_count);
+        $this->assertGreaterThan(time(), $user->next_reset_at);
+        $log = TrafficResetLog::where('user_id', $user->id)->sole();
+        $this->assertSame(32, (int) $log->old_total);
+        $this->assertSame(TrafficResetLog::TYPE_MONTHLY, $log->reset_type);
+    }
+
+    public function test_a_failed_reset_leaves_the_order_processing_and_can_be_retried(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['plan_id' => $plan->id, 'd' => 30, 'expired_at' => time() + 86400]);
+        $order = $this->makeOrder($user, $plan, [
+            'type' => Order::TYPE_RESET_TRAFFIC, 'period' => Plan::PERIOD_RESET_TRAFFIC,
+            'status' => Order::STATUS_PROCESSING,
+        ]);
+        $this->mock(TrafficResetService::class)->shouldReceive('performReset')->once()->andReturnFalse();
+        try {
+            (new OrderService($order))->open();
+            $this->fail('A reset failure must stop fulfillment.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('重置', $exception->getMessage());
+        }
+        $this->assertSame(Order::STATUS_PROCESSING, $order->fresh()->status);
+        $this->assertSame(30, $user->fresh()->d);
+        $this->app->forgetInstance(TrafficResetService::class);
+        (new OrderService($order->fresh()))->open();
+        $this->assertSame(Order::STATUS_COMPLETED, $order->fresh()->status);
+        $this->assertSame(0, $user->fresh()->d);
+    }
+
+    public function test_switching_from_one_time_to_periodic_does_not_carry_exhausted_traffic_into_the_new_plan(): void
+    {
+        admin_setting(['change_order_event_id' => 0]);
+        $old = $this->makePlan(['prices' => [Plan::PERIOD_ONETIME => 9]]);
+        $new = $this->makePlan(['transfer_enable' => 10]);
+        $user = $this->makeUser([
+            'plan_id' => $old->id, 'transfer_enable' => 20 * 1024 ** 3, 'd' => 20 * 1024 ** 3,
+            'expired_at' => null,
+        ]);
+        $order = $this->makeOrder($user, $new, [
+            'type' => Order::TYPE_UPGRADE, 'status' => Order::STATUS_PROCESSING,
+        ]);
+        (new OrderService($order))->open();
+        $user->refresh();
+        $this->assertSame(0, $user->d);
+        $this->assertSame(10 * 1024 ** 3, $user->transfer_enable);
+        $this->assertGreaterThan(time(), $user->expired_at);
+        $this->assertTrue($user->isAvailable());
+        $this->assertSame(1, TrafficResetLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_renewal_obeys_the_selected_reset_event(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['plan_id' => $plan->id, 'd' => 31, 'expired_at' => time() + 86400]);
+        foreach ([0, 1] as $event) {
+            admin_setting(['renew_order_event_id' => $event]);
+            $order = $this->makeOrder($user, $plan, [
+                'type' => Order::TYPE_RENEWAL, 'status' => Order::STATUS_PROCESSING,
+            ]);
+            (new OrderService($order))->open();
+            $this->assertSame($event ? 0 : 31, $user->fresh()->d);
+            $this->assertSame($event, TrafficResetLog::where('user_id', $user->id)->count());
+        }
+    }
+
+    public function test_renewal_clamps_february_in_the_panel_timezone_even_with_legacy_periods(): void
+    {
+        $zone = 'Asia/Shanghai';
+        config(['app.timezone' => $zone]);
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['plan_id' => $plan->id, 'expired_at' => Carbon::parse('2032-01-31 01:02:03', $zone)->timestamp]);
+        foreach (['month_price' => '2032-02-29 01:02:03', Plan::PERIOD_YEARLY => '2033-02-28 01:02:03'] as $period => $expected) {
+            $order = $this->makeOrder($user, $plan, [
+                'type' => Order::TYPE_RENEWAL, 'period' => $period, 'status' => Order::STATUS_PROCESSING,
+            ]);
+            (new OrderService($order))->open();
+            $this->assertSame(Carbon::parse($expected, $zone)->timestamp, $user->refresh()->expired_at);
+        }
+    }
+
+    public function test_plan_helpers_preserve_cent_precision_and_configured_free_periods(): void
+    {
+        $plan = $this->makePlan();
+        $plan->setPeriodPrice(Plan::PERIOD_MONTHLY, 10.99);
+        $plan->setPeriodPrice(Plan::PERIOD_QUARTERLY, 0);
+        $plan->setResetTrafficPrice(0.99);
+        $plan->save();
+        $plan->refresh();
+        $this->assertSame(10.99, $plan->getPriceByPeriod(Plan::PERIOD_MONTHLY));
+        $this->assertSame(0.99, $plan->getResetTrafficPrice());
+        $this->assertTrue($plan->canResetTraffic());
+        $this->assertSame([Plan::PERIOD_MONTHLY, Plan::PERIOD_QUARTERLY, Plan::PERIOD_RESET_TRAFFIC],
+            array_keys((new PlanService($plan))->getAvailablePeriods($plan)));
+        $this->assertSame(0, $plan->getPriceList()[Plan::PERIOD_QUARTERLY]['price']);
+    }
+
+    public function test_legacy_reset_orders_are_not_credited_as_a_previous_subscription(): void
+    {
+        $old = $this->makePlan(['transfer_enable' => 10]);
+        $new = $this->makePlan(['transfer_enable' => 20, 'prices' => [Plan::PERIOD_ONETIME => 50]]);
+        $user = $this->makeUser(['plan_id' => $old->id, 'expired_at' => null, 'transfer_enable' => 10 * 1024 ** 3, 'u' => 1024 ** 3]);
+        $paid = $this->makeOrder($user, $old, [
+            'type' => Order::TYPE_NEW_PURCHASE, 'period' => 'onetime_price', 'total_amount' => 1000, 'status' => Order::STATUS_COMPLETED,
+        ]);
+        $this->makeOrder($user, $old, [
+            'type' => Order::TYPE_RESET_TRAFFIC, 'period' => 'reset_price', 'total_amount' => 950, 'status' => Order::STATUS_COMPLETED,
+        ]);
+        $order = $this->makeOrder($user, $new, ['period' => 'onetime_price', 'total_amount' => 5000]);
+        (new OrderService($order))->setOrderType($user);
+        $this->assertSame(900, $order->surplus_amount);
+        $this->assertSame([$paid->id], $order->surplus_order_ids);
+    }
+
+    public function test_only_the_current_traffic_pack_contributes_to_credit_and_whole_cents_are_exact(): void
+    {
+        $old = $this->makePlan(['transfer_enable' => 100]);
+        $new = $this->makePlan(['transfer_enable' => 200, 'prices' => [Plan::PERIOD_ONETIME => 50]]);
+        $user = $this->makeUser(['plan_id' => $old->id, 'expired_at' => null, 'transfer_enable' => 100 * 1024 ** 3, 'd' => 71 * 1024 ** 3]);
+        $this->makeOrder($user, $old, [
+            'period' => 'onetime_price', 'total_amount' => 900, 'status' => Order::STATUS_COMPLETED,
+        ]);
+        $active = $this->makeOrder($user, $old, [
+            'type' => Order::TYPE_RENEWAL, 'period' => Plan::PERIOD_ONETIME, 'total_amount' => 100, 'status' => Order::STATUS_COMPLETED,
+        ]);
+        $order = OrderService::createFromRequest($user, $new, 'onetime_price');
+        $this->assertSame(29, $order->surplus_amount);
+        $this->assertSame([$active->id], $order->surplus_order_ids);
+        $user->d += 1;
+        $this->assertSame(28, OrderService::preview($user, $new, 'onetime_price')['surplus_amount']);
     }
 
     public function test_gift_card_redeem_only_grants_rewards_once_for_stale_code_models(): void

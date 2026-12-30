@@ -41,6 +41,7 @@ function KnowledgeForm({ id, categories, onClose, onSaved }: { id: number | null
   }, [id, fb]);
 
   const submit = async () => {
+    if (busy) return;
     if (!title.trim()) return setError('请填写标题');
     if (!category.trim()) return setError('请填写分类');
     if (!body.trim()) return setError('请填写内容');
@@ -58,8 +59,8 @@ function KnowledgeForm({ id, categories, onClose, onSaved }: { id: number | null
   };
 
   return (
-    <Drawer open title={id != null ? '编辑知识' : '添加知识'} subtitle={id != null ? `#${id}` : undefined} onClose={onClose} width={820}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!loaded} onClick={submit}>{id != null ? '保存' : '添加'}</Button></>}
+    <Drawer submitting={busy} open title={id != null ? '编辑知识' : '添加知识'} subtitle={id != null ? `#${id}` : undefined} onClose={onClose} width={820}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!loaded} onClick={submit}>{id != null ? '保存' : '添加'}</Button></>}
     >
       {!loaded ? <Spinner /> : (
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -88,12 +89,13 @@ function KnowledgeForm({ id, categories, onClose, onSaved }: { id: number | null
 
 export default function KnowledgePage() {
   const fb = useFeedback();
-  const { data, loading, reload, setData } = useAsync((signal) => api.get<{ data: Knowledge[] }>('/knowledge/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error: listError, reload, setData } = useAsync((signal) => api.get<{ data: Knowledge[] }>('/knowledge/fetch', { signal }).then((r) => r.data), []);
   const list = useMemo(() => data ?? [], [data]);
   const [q, setQ] = useState('');
   const [category, setCategory] = useState('');
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [sorting, setSorting] = useState(false);
+  const [toggling, setToggling] = useState(false);
 
   const categories = useMemo(() => {
     const m = new Map<string, number>();
@@ -107,14 +109,18 @@ export default function KnowledgePage() {
   }, [list, q, category]);
 
   const toggleShow = async (k: Knowledge) => {
+    if (toggling || loading || listError) return;
+    setToggling(true);
     setData(list.map((x) => (x.id === k.id ? { ...x, show: !x.show } : x)));
     try {
       await api.post('/knowledge/show', { id: k.id });
       fb.success(k.show ? '已隐藏' : '已显示');
     } catch (e) {
       fb.error(e);
+    } finally {
+      setToggling(false);
+      reload();
     }
-    reload();
   };
 
   const drop = async (k: Knowledge) => {
@@ -146,7 +152,7 @@ export default function KnowledgePage() {
     },
     { key: 'category', title: '分类', render: (k) => <Badge tone="info">{k.category}</Badge> },
     { key: 'updated_at', title: '最后更新', hideOnMobile: true, render: (k) => <span className="muted">{formatRelative(k.updated_at)}</span> },
-    { key: 'show', title: '显示', render: (k) => <Switch checked={!!k.show} onChange={() => toggleShow(k)} label={<span className="sr-only">{k.title} 显示</span>} /> },
+    { key: 'show', title: '显示', render: (k) => <Switch disabled={toggling || loading || !!listError} checked={!!k.show} onChange={() => toggleShow(k)} label={<span className="sr-only">{k.title} 显示</span>} /> },
     {
       key: 'actions',
       title: '',
@@ -167,8 +173,8 @@ export default function KnowledgePage() {
         title="知识库"
         description="用户端「使用文档」里的文章，按分类展示。"
         actions={<>
-          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={list.length < 2}>调整顺序</Button>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加知识</Button>
+          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={list.length < 2 || !!listError || sorting || toggling || loading}>调整顺序</Button>
+          <Button variant="primary" icon={<Plus size={16} />} disabled={sorting} onClick={() => setEditing('new')}>添加知识</Button>
         </>}
       />
       {sorting ? (
@@ -214,6 +220,8 @@ export default function KnowledgePage() {
               rows={rows}
               rowKey={(k) => k.id}
               loading={loading}
+              error={listError}
+              onRetry={reload}
               onRowClick={(k) => setEditing(k.id)}
               empty={<Empty title={q || category ? '没有匹配的文章' : '还没有文章'} icon={<BookOpen size={22} />} />}
             />

@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\View;
+use Illuminate\View\FileViewFinder;
 use Illuminate\Http\UploadedFile;
 use Exception;
 use ZipArchive;
@@ -36,21 +38,32 @@ class ThemeService
         return $this->isSystemTheme($name) || strtolower($name) === 'v2board';
     }
 
+    public function active(): string
+    {
+        $selected = admin_setting('frontend_theme');
+        return is_string($selected) && trim($selected) !== '' ? $selected : self::DEFAULT_THEME;
+    }
+
+    private function isDirectoryName(string $name): bool
+    {
+        return trim($name) !== '' && $name === basename(str_replace('\\', '/', $name))
+            && !in_array($name, ['.', '..'], true);
+    }
+
     /**
      * Register theme view paths
      */
     private function registerThemeViewPaths(): void
     {
-        $systemPath = base_path(self::SYSTEM_THEME_DIR);
-        if (File::exists($systemPath)) {
-            View::addNamespace('theme', $systemPath);
-        }
-
-        $userPath = base_path(self::USER_THEME_DIR);
-        if (File::exists($userPath)) {
-            // Resolve the template and config from the same directory (system first).
-            View::addNamespace('theme', $userPath);
-        }
+        // This service can be resolved repeatedly in one worker. Keep the
+        // system directory first without appending the same hints each time.
+        $paths = array_filter([
+            base_path(self::SYSTEM_THEME_DIR),
+            base_path(self::USER_THEME_DIR),
+        ], static fn (string $path) => File::isDirectory($path));
+        $finder = View::getFinder();
+        $existing = $finder instanceof FileViewFinder ? ($finder->getHints()['theme'] ?? []) : [];
+        View::replaceNamespace('theme', array_values(array_unique(array_merge($paths, $existing))));
     }
 
     /**
@@ -113,7 +126,7 @@ class ThemeService
                 if ($canDelete && in_array(strtolower((string) ($config['name'] ?? $name)), self::BUILTIN_NAMES, true)) {
                     $config['name'] = ($config['name'] ?? $name) . '（自定义）';
                 }
-                $config['can_delete'] = $canDelete && !$this->isReservedName($name) && $name !== admin_setting('current_theme');
+                $config['can_delete'] = $canDelete && !$this->isReservedName($name) && $name !== $this->active();
                 $config['is_system'] = !$canDelete;
                 return [$name => $config];
             })->toArray();
@@ -132,16 +145,20 @@ class ThemeService
                 throw new Exception('Invalid theme package');
             }
 
-            $configEntry = collect(range(0, $zip->numFiles - 1))
-                ->map(fn($i) => $zip->getNameIndex($i))
-                ->first(fn($name) => basename($name) === self::CONFIG_FILE);
-
-            if (!$configEntry) {
-                throw new Exception('Theme config file not found');
+            try {
+                $configEntry = collect(range(0, $zip->numFiles - 1))
+                    ->map(fn($i) => $zip->getNameIndex($i))
+                    ->first(fn($name) => is_string($name) && basename($name) === self::CONFIG_FILE
+                        && $zip->locateName(substr($name, 0, -strlen(self::CONFIG_FILE)) . 'dashboard.blade.php') !== false);
+                if (!$configEntry) {
+                    throw new Exception('Missing theme config.json or dashboard.blade.php');
+                }
+                if (!$zip->extractTo($tmpPath)) {
+                    throw new Exception('Failed to extract theme files');
+                }
+            } finally {
+                $zip->close();
             }
-
-            $zip->extractTo($tmpPath);
-            $zip->close();
 
             $sourcePath = $tmpPath . '/' . rtrim(dirname($configEntry), '.');
             $configFile = $sourcePath . '/' . self::CONFIG_FILE;
@@ -156,6 +173,9 @@ class ThemeService
             }
 
             $name = $config['name'];
+            if (!$this->isDirectoryName($name)) {
+                throw new Exception('Invalid theme directory name');
+            }
             $targetPath = base_path(self::USER_THEME_DIR . $name);
             // Display names were available to custom themes before the built-ins were renamed.
             // Only existing installations may use them for a version-checked upgrade.
@@ -175,7 +195,8 @@ class ThemeService
                 File::makeDirectory($userThemePath, 0755, true);
             }
 
-            if (File::exists($targetPath)) {
+            $upgrade = File::exists($targetPath);
+            if ($upgrade) {
                 $oldConfigFile = $targetPath . '/config.json';
                 if (!File::exists($oldConfigFile)) {
                     throw new Exception('Existing theme missing config file');
@@ -183,30 +204,87 @@ class ThemeService
                 $oldConfig = json_decode(File::get($oldConfigFile), true);
                 $oldVersion = $oldConfig['version'] ?? '0.0.0';
                 $newVersion = $config['version'] ?? '0.0.0';
-                if (version_compare($newVersion, $oldVersion, '>')) {
-                    $this->cleanupThemeFiles($config['name']);
-                    File::deleteDirectory($targetPath);
-                    File::copyDirectory($sourcePath, $targetPath);
-                    // 更新主题时保留用户配置
-                    $this->initConfig($config['name'], true);
-                    return true;
-                } else {
+                if (!version_compare($newVersion, $oldVersion, '>')) {
                     throw new Exception('Theme exists and not a newer version');
                 }
             }
 
-            File::copyDirectory($sourcePath, $targetPath);
-            $this->initConfig($config['name']);
-
+            $this->replaceDirectory($sourcePath, $targetPath, function () use ($name, $upgrade, $targetPath) {
+                $finish = function () use ($name, $upgrade): void {
+                    $this->initConfig($name, $upgrade);
+                };
+                if ($name === $this->active()) {
+                    $this->replaceDirectory($targetPath, public_path('theme/' . $name), $finish);
+                } else {
+                    $finish();
+                }
+            });
+            cache()->forget("theme_{$name}_assets");
             return true;
-
-        } catch (Exception $e) {
-            throw $e;
         } finally {
             if (File::exists($tmpPath)) {
                 File::deleteDirectory($tmpPath);
             }
         }
+    }
+
+    /** Stage next to the destination so a failed copy never replaces the working directory. */
+    private function replaceDirectory(string $source, string $target, ?callable $finish = null): void
+    {
+        $prefix = dirname($target) . '/.xb-' . bin2hex(random_bytes(12));
+        $stage = $prefix . '-stage';
+        $backup = $prefix . '-previous';
+        $moved = $installed = false;
+        try {
+            if (!File::copyDirectory($source, $stage) || !File::isFile($stage . '/dashboard.blade.php')) {
+                throw new \RuntimeException('Failed to copy theme files');
+            }
+            if (File::isDirectory($target)) {
+                if (!File::moveDirectory($target, $backup)) {
+                    throw new \RuntimeException('Failed to back up the current theme');
+                }
+                $moved = true;
+            }
+            if (!File::moveDirectory($stage, $target)) {
+                throw new \RuntimeException('Failed to publish theme files');
+            }
+            $installed = true;
+            if ($finish) {
+                $finish();
+            }
+        } catch (\Throwable $e) {
+            if (($installed && !File::moveDirectory($target, $stage))
+                || ($moved && !File::moveDirectory($backup, $target))) {
+                Log::error('Theme rollback requires manual recovery', ['target' => $target, 'backup' => $backup]);
+            }
+            throw $e;
+        } finally {
+            if (File::isDirectory($stage)) {
+                File::deleteDirectory($stage);
+            }
+        }
+        if ($moved) {
+            File::deleteDirectory($backup);
+        }
+    }
+
+    public function publishAssets(string $theme, bool $refresh = false): void
+    {
+        // Mira and Achen ship with the application under /assets/user. They
+        // have no generated files and must also work on read-only deployments.
+        if ($this->isSystemTheme($theme)) {
+            return;
+        }
+        $path = $this->getThemePath($theme);
+        if (!$path) {
+            throw new \RuntimeException('Theme not found');
+        }
+        $target = public_path('theme/' . $theme);
+        if (!$refresh && File::isDirectory($target)) {
+            return;
+        }
+        $this->replaceDirectory($path, $target);
+        cache()->forget("theme_{$theme}_assets");
     }
 
     /**
@@ -218,7 +296,7 @@ class ThemeService
             return true;
         }
 
-        $currentTheme = admin_setting('current_theme');
+        $currentTheme = $this->active();
 
         try {
             $themePath = $this->getThemePath($theme);
@@ -230,16 +308,11 @@ class ThemeService
                 throw new Exception('Theme view file not found');
             }
 
-            if ($currentTheme && $currentTheme !== $theme) {
-                $this->cleanupThemeFiles($currentTheme);
+            $this->publishAssets($theme, true);
+            admin_setting(['current_theme' => $theme, 'frontend_theme' => $theme]);
+            if ($currentTheme !== $theme && !$this->isSystemTheme($currentTheme) && $this->exists($currentTheme)) {
+                DB::afterCommit(fn () => $this->cleanupThemeFiles($currentTheme));
             }
-
-            $targetPath = public_path('theme/' . $theme);
-            if (!File::copyDirectory($themePath, $targetPath)) {
-                throw new Exception('Failed to copy theme files');
-            }
-
-            admin_setting(['current_theme' => $theme]);
             return true;
 
         } catch (Exception $e) {
@@ -254,11 +327,11 @@ class ThemeService
     public function delete(string $theme): bool
     {
         try {
-            if ($this->isReservedName($theme)) {
+            if (!$this->isDirectoryName($theme) || $this->isReservedName($theme)) {
                 throw new Exception('System theme cannot be deleted');
             }
 
-            if ($theme === admin_setting('current_theme')) {
+            if ($theme === $this->active()) {
                 throw new Exception('Current theme cannot be deleted');
             }
 
@@ -268,7 +341,9 @@ class ThemeService
             }
 
             $this->cleanupThemeFiles($theme);
-            File::deleteDirectory($themePath);
+            if (!File::deleteDirectory($themePath)) {
+                throw new Exception('Failed to delete theme files');
+            }
             admin_setting([self::SETTING_PREFIX . $theme => null]);
             return true;
 
@@ -291,6 +366,9 @@ class ThemeService
      */
     public function getThemePath(string $theme): ?string
     {
+        if (!$this->isDirectoryName($theme)) {
+            return null;
+        }
         $systemPath = base_path(self::SYSTEM_THEME_DIR . $theme);
         if (File::exists($systemPath)) {
             return $systemPath;
@@ -364,7 +442,8 @@ class ThemeService
         }
 
         $file = $themePath . '/' . self::CONFIG_FILE;
-        return File::exists($file) ? json_decode(File::get($file), true) : null;
+        $config = File::isFile($file) ? json_decode(File::get($file), true) : null;
+        return is_array($config) ? $config : null;
     }
 
     /**
@@ -399,29 +478,18 @@ class ThemeService
     public function refreshCurrentTheme(): bool
     {
         try {
-            $currentTheme = admin_setting('current_theme');
-            if (!$currentTheme) {
-                return false;
-            }
-
-            $this->cleanupThemeFiles($currentTheme);
-
-            $themePath = $this->getThemePath($currentTheme);
-            if (!$themePath) {
+            $currentTheme = $this->active();
+            if (!$this->getThemeViewPath($currentTheme)) {
                 throw new Exception('Current theme path not found');
             }
-
-            $targetPath = public_path('theme/' . $currentTheme);
-            if (!File::copyDirectory($themePath, $targetPath)) {
-                throw new Exception('Failed to copy theme files');
-            }
+            $this->publishAssets($currentTheme, true);
 
             Log::info('Refreshed current theme files', ['theme' => $currentTheme]);
             return true;
 
         } catch (Exception $e) {
             Log::error('Failed to refresh current theme', [
-                'theme' => $currentTheme,
+                'theme' => $currentTheme ?? null,
                 'error' => $e->getMessage()
             ]);
             return false;

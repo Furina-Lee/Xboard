@@ -4,9 +4,9 @@ import { ArrowLeft, CheckCircle2, MessageSquare, Receipt, RefreshCw, Search, Sen
 import { api, type Paged } from '../../lib/api';
 import { useAsync, useDebounced } from '../../lib/hooks';
 import { usePlans } from '../../lib/catalog';
-import { formatBytes, formatDate, formatRelative, formatYuan } from '../../lib/format';
+import { formatBytes, formatDate, formatRelative, formatYuan, trafficUsed } from '../../lib/format';
 import { TICKET_LEVEL, type Filter, type Ticket } from '../../lib/types';
-import { Avatar, Badge, Button, Card, Empty, Input, KV, PageHeader, Segmented, Spinner, Textarea } from '../../components/ui';
+import { Avatar, Badge, Button, Card, Empty, Input, KV, LoadFailure, PageHeader, Segmented, Spinner, Textarea } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
 import { Pagination } from '../../components/DataTable';
 import { isTouchDevice } from '../../lib/overlay';
@@ -28,7 +28,8 @@ function levelBadge(level: Ticket['level']) {
 function Conversation({ id, onBack, onChanged }: { id: number; onBack: () => void; onChanged: () => void }) {
   const fb = useFeedback();
   const plans = usePlans();
-  const { data: ticket, loading, reload } = useAsync((signal) => api.get<{ data: Ticket }>('/ticket/fetch', { params: { id }, signal }).then((r) => r.data), [id]);
+  const { data, loading, reload, error } = useAsync((signal) => api.get<{ data: Ticket }>('/ticket/fetch', { params: { id }, signal }).then((r) => r.data), [id]);
+  const ticket = data?.id === id ? data : null;
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -86,7 +87,12 @@ function Conversation({ id, onBack, onChanged }: { id: number; onBack: () => voi
     }
   };
 
-  if (!ticket) return <Card className="ticket-thread">{loading ? <Spinner /> : <Empty title="工单不存在" />}</Card>;
+  if (!ticket) return (
+    <Card className="ticket-thread">
+      <Button size="sm" variant="ghost" icon={<ArrowLeft size={14} />} onClick={onBack}>返回工单列表</Button>
+      {loading ? <Spinner /> : error ? <LoadFailure title="工单详情加载失败" error={error} onRetry={reload} /> : <Empty title="工单不存在" />}
+    </Card>
+  );
   const u = ticket.user;
   const planName = u?.plan_id ? plans.find((p) => p.id === u.plan_id)?.name ?? `#${u.plan_id}` : '无套餐';
 
@@ -131,7 +137,7 @@ function Conversation({ id, onBack, onChanged }: { id: number; onBack: () => voi
             <KV items={[
               ['套餐', <span className="plan-chip">{planName}</span>],
               ['到期', u.expired_at ? formatDate(u.expired_at, false) : '长期有效'],
-              ['流量', `${formatBytes((u.u ?? 0) + (u.d ?? 0))} / ${formatBytes(u.transfer_enable)}`],
+              ['流量', `${formatBytes(trafficUsed(u))} / ${formatBytes(u.transfer_enable)}`],
               ['余额', formatYuan(u.balance)],
               ['状态', u.banned ? <Badge tone="danger">已封禁</Badge> : <Badge tone="success">正常</Badge>],
             ]} />
@@ -173,7 +179,7 @@ export default function TicketsPage() {
     return { pageSize, current: page, filter, sort: [], ...(kw.includes('@') ? { email: kw } : {}) };
   }, [view, q, page]);
 
-  const { data, loading, reload } = useAsync((signal) => api.post<Paged<Ticket>>('/ticket/fetch', query, { signal }), [JSON.stringify(query)]);
+  const { data, loading, reload, error } = useAsync((signal) => api.post<Paged<Ticket>>('/ticket/fetch', query, { signal }), [JSON.stringify(query)]);
   const waiting = useAsync((signal) => api.post<Paged<Ticket>>('/ticket/fetch', { pageSize: 1, current: 1, filter: [{ id: 'status', value: [0] }, { id: 'reply_status', value: [0] }] }, { signal }).then((r) => r.total), []);
   const rows = data?.data ?? [];
 
@@ -209,7 +215,7 @@ export default function TicketsPage() {
               <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="搜索主题，或输入完整邮箱" />
             </div>
           </div>
-          {loading && !data ? <Spinner /> : rows.length === 0 ? (
+          {error ? <LoadFailure title="工单列表加载失败" error={error} onRetry={reload} /> : loading && !data ? <Spinner /> : rows.length === 0 ? (
             <Empty title={q ? '没有匹配的工单' : view === 'waiting' ? '没有待回复的工单' : '暂无工单'} description={view === 'waiting' && !q ? '所有工单都处理完了' : undefined} icon={<TicketIcon size={22} />} />
           ) : (
             <ul className="ticket-list">

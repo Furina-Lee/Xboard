@@ -6,6 +6,7 @@ use App\Support\CertificatePin;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -434,14 +435,52 @@ class Server extends Model
 
     public function getAvailableStatusAttribute(): int
     {
-        $now = time();
-        if (!$this->last_check_at || ($now - self::CHECK_INTERVAL) >= $this->last_check_at) {
+        $cutoff = time() - self::CHECK_INTERVAL;
+        if ($this->last_check_at <= $cutoff) {
             return self::STATUS_OFFLINE;
         }
-        if (!$this->last_push_at || ($now - self::CHECK_INTERVAL) >= $this->last_push_at) {
+        if ($this->last_push_at <= $cutoff) {
             return self::STATUS_ONLINE_NO_PUSH;
         }
         return self::STATUS_ONLINE;
+    }
+
+    /** Only populated on short-lived models for one server list or monitor sample. */
+    private ?array $statusSnapshot = null;
+
+    private function statusKey(string $field): string
+    {
+        return CacheKey::get('SERVER_' . strtoupper($this->type) . '_' . $field, $this->parent_id ?: $this->id);
+    }
+
+    private function statusValue(string $field): mixed
+    {
+        return $this->statusSnapshot !== null && array_key_exists($field, $this->statusSnapshot)
+            ? $this->statusSnapshot[$field]
+            : Cache::get($this->statusKey($field));
+    }
+
+    /** @param Collection<int, self> $servers */
+    public static function preloadStatus(
+        Collection $servers,
+        array $fields = ['LAST_CHECK_AT', 'LAST_PUSH_AT', 'ONLINE_USER', 'METRICS', 'LOAD_STATUS']
+    ): void {
+        $keys = [];
+        foreach ($servers as $server) {
+            foreach ($fields as $field) {
+                $keys[$server->statusKey($field)] = true;
+            }
+        }
+        if (!$keys) {
+            return;
+        }
+        $values = Cache::many(array_keys($keys));
+        foreach ($servers as $server) {
+            $server->statusSnapshot = [];
+            foreach ($fields as $field) {
+                $server->statusSnapshot[$field] = $values[$server->statusKey($field)] ?? null;
+            }
+        }
     }
 
     public function parent(): BelongsTo
@@ -475,11 +514,7 @@ class Server extends Model
     protected function lastCheckAt(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                $type = strtoupper($this->type);
-                $serverId = $this->parent_id ?: $this->id;
-                return Cache::get(CacheKey::get("SERVER_{$type}_LAST_CHECK_AT", $serverId));
-            }
+            get: fn () => $this->statusValue('LAST_CHECK_AT')
         );
     }
 
@@ -489,11 +524,7 @@ class Server extends Model
     protected function lastPushAt(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                $type = strtoupper($this->type);
-                $serverId = $this->parent_id ?: $this->id;
-                return Cache::get(CacheKey::get("SERVER_{$type}_LAST_PUSH_AT", $serverId));
-            }
+            get: fn () => $this->statusValue('LAST_PUSH_AT')
         );
     }
 
@@ -503,11 +534,7 @@ class Server extends Model
     protected function online(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                $type = strtoupper($this->type);
-                $serverId = $this->parent_id ?: $this->id;
-                return Cache::get(CacheKey::get("SERVER_{$type}_ONLINE_USER", $serverId)) ?? 0;
-            }
+            get: fn () => $this->statusValue('ONLINE_USER') ?? 0
         );
     }
 
@@ -517,9 +544,7 @@ class Server extends Model
     protected function isOnline(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                return (time() - 300 > $this->last_check_at) ? 0 : 1;
-            }
+            get: fn () => (int) ($this->last_check_at > time() - self::CHECK_INTERVAL)
         );
     }
 
@@ -556,11 +581,7 @@ class Server extends Model
     protected function metrics(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                $type = strtoupper($this->type);
-                $serverId = $this->parent_id ?: $this->id;
-                return Cache::get(CacheKey::get("SERVER_{$type}_METRICS", $serverId));
-            }
+            get: fn () => $this->statusValue('METRICS')
         );
     }
 
@@ -582,11 +603,7 @@ class Server extends Model
     protected function loadStatus(): Attribute
     {
         return Attribute::make(
-            get: function () {
-                $type = strtoupper($this->type);
-                $serverId = $this->parent_id ?: $this->id;
-                return Cache::get(CacheKey::get("SERVER_{$type}_LOAD_STATUS", $serverId));
-            }
+            get: fn () => $this->statusValue('LOAD_STATUS')
         );
     }
 
@@ -610,10 +627,20 @@ class Server extends Model
         }
 
         $now = now()->format('H:i');
-        $ranges = $this->rate_time_ranges ?? [];
-        $matchedRange = collect($ranges)
-            ->first(fn($range) => $now >= $range['start'] && $now <= $range['end']);
-        
-        return $matchedRange ? (float) $matchedRange['rate'] : (float) $this->rate;
+        foreach ($this->rate_time_ranges ?? [] as $range) {
+            if (!isset($range['start'], $range['end'], $range['rate']) || !is_numeric($range['rate'])) {
+                continue;
+            }
+            $start = $range['start'];
+            $end = $range['end'];
+            $matches = $start <= $end
+                ? ($now >= $start && $now <= $end)
+                : ($now >= $start || $now <= $end);
+            if ($matches && $range['rate'] >= 0) {
+                return (float) $range['rate'];
+            }
+        }
+
+        return (float) $this->rate;
     }
 }

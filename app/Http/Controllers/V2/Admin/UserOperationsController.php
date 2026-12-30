@@ -22,6 +22,7 @@ final class UserOperationsController extends Controller
         'expires' => 'nullable|date_format:Y-m-d',
     ];
 
+    /** @return Builder<User> */
     private function users(array $filters): Builder
     {
         $query = User::query();
@@ -121,8 +122,15 @@ final class UserOperationsController extends Controller
         } elseif ($action === 'unban') {
             $query->where('banned', 1);
         } elseif ($plan) {
-            $query->where(fn ($q) => $q->whereNull('plan_id')->orWhere('plan_id', '!=', $plan->id)
-                ->orWhere('group_id', '!=', $plan->group_id));
+            $query->where(function ($q) use ($plan) {
+                $q->whereNull('plan_id')->orWhere('plan_id', '!=', $plan->id);
+                // SQL's inequality operator does not match a missing group.
+                if ($plan->group_id === null) {
+                    $q->orWhereNotNull('group_id');
+                } else {
+                    $q->orWhereNull('group_id')->orWhere('group_id', '!=', $plan->group_id);
+                }
+            });
         }
 
         // Bind each short-lived confirmation to the operator, exact request and matching IDs.

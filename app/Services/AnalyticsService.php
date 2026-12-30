@@ -25,15 +25,6 @@ class AnalyticsService
     /** 续费宽限期：到期后这么多天内再次付费，仍算续费而不是流失 */
     public const RENEW_GRACE_SECONDS = 3 * 86400;
 
-    private const PERIOD_MONTHS = [
-        Plan::PERIOD_MONTHLY => 1,
-        Plan::PERIOD_QUARTERLY => 3,
-        Plan::PERIOD_HALF_YEARLY => 6,
-        Plan::PERIOD_YEARLY => 12,
-        Plan::PERIOD_TWO_YEARLY => 24,
-        Plan::PERIOD_THREE_YEARLY => 36,
-    ];
-
     /** @return Builder<Order> */
     public static function paidOrders(): Builder
     {
@@ -134,11 +125,12 @@ class AnalyticsService
         $blank = ['registered' => 0, 'paid' => 0, 'paid_7d' => 0, 'repeat' => 0];
         $groups = ['all' => $blank, 'invite' => $blank, 'organic' => $blank];
         $daysToFirst = [];
+        $sameDay = 0;
 
         User::where('created_at', '>=', $start)->where('created_at', '<', $end)
             ->select(['id', 'created_at', 'invite_user_id'])
             ->orderBy('id')
-            ->chunk(2000, function ($users) use (&$daily, &$groups, &$daysToFirst) {
+            ->chunk(2000, function ($users) use (&$daily, &$groups, &$daysToFirst, &$sameDay) {
                 $orders = self::paidOrders()
                     ->whereIn('user_id', $users->pluck('id')->all())
                     ->groupBy('user_id')
@@ -171,6 +163,9 @@ class AnalyticsService
                     }
                     if ($paid) {
                         $daysToFirst[] = max(0, ((int) $o->first_at - $reg) / 86400);
+                        if ($day === date('Y-m-d', (int) $o->first_at)) {
+                            $sameDay++;
+                        }
                     }
                 }
             });
@@ -178,7 +173,6 @@ class AnalyticsService
         sort($daysToFirst);
         $n = count($daysToFirst);
         $median = $n ? ($n % 2 ? $daysToFirst[intdiv($n, 2)] : ($daysToFirst[$n / 2 - 1] + $daysToFirst[$n / 2]) / 2) : null;
-        $sameDay = $n ? count(array_filter($daysToFirst, fn ($d) => $d < 1)) : 0;
 
         $list = [];
         foreach ($daily as $date => $v) {
@@ -208,15 +202,20 @@ class AnalyticsService
             if ($start > time()) {
                 break;
             }
-            $orders = self::paidOrders()->where('created_at', '>=', $start)->where('created_at', '<', $end);
-            $o = (clone $orders)->selectRaw(
+            // Old reset orders can be recorded as a new purchase. Use the
+            // same categories as overview() without materializing every row.
+            $orders = self::paidOrders()->where('created_at', '>=', $start)->where('created_at', '<', $end)
+                ->select(['user_id', 'total_amount', 'discount_amount', 'balance_amount'])
+                ->selectRaw('CASE WHEN period IN (?, ?) OR type = 4 THEN 4 WHEN type IN (2, 3) THEN type ELSE 1 END AS type',
+                    [Plan::PERIOD_RESET_TRAFFIC, PlanService::getLegacyPeriod(Plan::PERIOD_RESET_TRAFFIC)]);
+            $o = DB::query()->fromSub($orders, 'classified')->selectRaw(
                 'COALESCE(SUM(total_amount), 0) as income, COUNT(*) as orders, COUNT(DISTINCT user_id) as users, '
                 . 'COALESCE(SUM(CASE WHEN type = 1 THEN total_amount ELSE 0 END), 0) as amount_new, '
                 . 'COALESCE(SUM(CASE WHEN type = 2 THEN total_amount ELSE 0 END), 0) as amount_renew, '
                 . 'COALESCE(SUM(CASE WHEN type = 3 THEN total_amount ELSE 0 END), 0) as amount_upgrade, '
                 . 'COALESCE(SUM(CASE WHEN type = 4 THEN total_amount ELSE 0 END), 0) as amount_reset, '
                 . 'COALESCE(SUM(discount_amount), 0) as discount, COALESCE(SUM(balance_amount), 0) as balance'
-            )->toBase()->first();
+            )->first();
             $firstPayers = DB::query()->fromSub(clone $firstPaid, 'f')->where('first_at', '>=', $start)->where('first_at', '<', $end)->count();
             $commission = (int) CommissionLog::where('created_at', '>=', $start)->where('created_at', '<', $end)->sum('get_amount');
             $income = (int) ($o->income ?? 0);
@@ -446,7 +445,8 @@ class AnalyticsService
             $orders = self::paidOrders()
                 ->whereIn('user_id', $chunk->all())
                 ->orderBy('created_at')
-                ->get(['user_id', 'period', 'created_at'])
+                ->orderBy('id')
+                ->get(['user_id', 'period', 'type', 'created_at'])
                 ->groupBy('user_id');
             foreach ($orders as $userId => $list) {
                 $first = (int) $firsts[$userId];
@@ -457,7 +457,7 @@ class AnalyticsService
                 $cohorts[$key]['users']++;
                 $intervals = $this->coverage($list->all());
                 foreach ($offsets as $k) {
-                    $checkpoint = strtotime("+{$k} months", $first) + self::RENEW_GRACE_SECONDS;
+                    $checkpoint = OrderService::addBillingMonths($first, $k)->timestamp + self::RENEW_GRACE_SECONDS;
                     if ($checkpoint > $now) {
                         continue;
                     }
@@ -499,21 +499,23 @@ class AnalyticsService
             if ($period === Plan::PERIOD_ONETIME) {
                 $months = null;
             } else {
-                $months = self::PERIOD_MONTHS[$period] ?? null;
+                $months = OrderService::STR_TO_TIME[$period] ?? null;
                 if ($months === null) {
                     continue;
                 }
             }
-            if ($curEnd !== null && $t <= $curEnd + self::RENEW_GRACE_SECONDS) {
-                // 到期前（或宽限期内）续费：从原到期时间顺延
-                $curEnd = $months === null ? PHP_INT_MAX : ($curEnd === PHP_INT_MAX ? PHP_INT_MAX : strtotime("+{$months} months", max($curEnd, $t)));
-                continue;
+            $base = $t;
+            if ($curEnd === null || ($curEnd !== PHP_INT_MAX && $t > $curEnd + self::RENEW_GRACE_SECONDS)) {
+                if ($curStart !== null) {
+                    $intervals[] = [$curStart, $curEnd];
+                }
+                $curStart = $t;
+            } elseif ($curEnd !== PHP_INT_MAX && (int) data_get($o, 'type') !== Order::TYPE_UPGRADE) {
+                // Renewals extend the existing term. Switching plans starts a
+                // new term immediately, including switches from a one-time plan.
+                $base = max($t, $curEnd);
             }
-            if ($curStart !== null) {
-                $intervals[] = [$curStart, $curEnd];
-            }
-            $curStart = $t;
-            $curEnd = $months === null ? PHP_INT_MAX : strtotime("+{$months} months", $t);
+            $curEnd = $months === null ? PHP_INT_MAX : OrderService::addBillingMonths($base, $months)->timestamp;
         }
         if ($curStart !== null) {
             $intervals[] = [$curStart, $curEnd];

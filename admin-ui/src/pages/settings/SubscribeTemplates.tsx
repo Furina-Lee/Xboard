@@ -1,11 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, Save, TriangleAlert } from 'lucide-react';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { Button, Tabs } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
 import { SUBSCRIBE_TEMPLATES, type Values } from './schema';
 
 type TplKey = (typeof SUBSCRIBE_TEMPLATES)[number]['key'];
+
+function templateProblem(key: TplKey, text: string) {
+  if (!text.trim()) return '模板不能为空';
+  if (key === 'subscribe_template_singbox') {
+    try {
+      const config = JSON.parse(text);
+      if (!Array.isArray(config?.outbounds)) return 'Sing-box 模板需要 outbounds 数组';
+    } catch {
+      return 'JSON 格式有误，请检查括号、引号和逗号';
+    }
+  }
+  if (key === 'subscribe_template_loon' && text.split('{{PROXIES}}').length !== 2) {
+    return 'Loon 模板必须在 [Proxy] 段独占一行填写 {{PROXIES}}，且只出现一次';
+  }
+  return '';
+}
 
 /** 订阅模板：每个客户端一个大文本框，只提交改动过的模板 */
 export function SubscribeTemplates({ original, onSaved, onDirty }: { original: Values; onSaved: (patch: Values) => void; onDirty: (n: number) => void }) {
@@ -27,17 +43,17 @@ export function SubscribeTemplates({ original, onSaved, onDirty }: { original: V
   const tpl = SUBSCRIBE_TEMPLATES.find((t) => t.key === active)!;
   const text: string = values[active] ?? '';
   const lines = text ? text.split('\n').length : 0;
-  const jsonError = useMemo(() => {
-    if (tpl.lang !== 'JSON' || !text.trim()) return '';
-    try {
-      JSON.parse(text);
-      return '';
-    } catch (e) {
-      return e instanceof Error ? e.message : 'JSON 格式有误';
-    }
-  }, [tpl.lang, text]);
+  const problem = useMemo(() => templateProblem(active, text), [active, text]);
 
   const save = async () => {
+    if (!dirtyCount || busy) return;
+    for (const { key } of SUBSCRIBE_TEMPLATES) {
+      if (key in patch && templateProblem(key, patch[key])) {
+        setError('');
+        setActive(key);
+        return;
+      }
+    }
     setBusy(true);
     setError('');
     try {
@@ -45,6 +61,10 @@ export function SubscribeTemplates({ original, onSaved, onDirty }: { original: V
       fb.success(`已保存 ${dirtyCount} 个模板`);
       onSaved(patch);
     } catch (e) {
+      if (e instanceof ApiError) {
+        const invalid = SUBSCRIBE_TEMPLATES.find(({ key }) => e.body?.errors?.[key] || e.body?.error?.[key]);
+        if (invalid) setActive(invalid.key);
+      }
       setError(e instanceof Error ? e.message : '保存失败');
     } finally {
       setBusy(false);
@@ -65,16 +85,20 @@ export function SubscribeTemplates({ original, onSaved, onDirty }: { original: V
         <div className="tpl-meta">
           <span className="code-chip">{tpl.lang}</span>
           <span>{lines} 行</span>
-          {/* 后端没有内置兜底：模板为空时这个客户端的订阅会解析失败 */}
-          {!text.trim() && <span className="text-danger row" style={{ gap: 4 }}><TriangleAlert size={13} />模板为空，该客户端的订阅将无法生成</span>}
-          {jsonError && <span className="text-danger row" style={{ gap: 4 }}><TriangleAlert size={13} />JSON 格式有误：{jsonError}</span>}
+          {problem && <span className="text-danger row" role="alert" style={{ gap: 4 }}><TriangleAlert size={13} />{problem}</span>}
+          {!problem && active === 'subscribe_template_loon' && <span>{'请保留 [Proxy] 段的 {{PROXIES}}，节点名称使用 {{PROXY_NAMES}}'}</span>}
         </div>
         <textarea
           className="input textarea mono tpl-editor"
           aria-label={`${tpl.label} 订阅模板`}
           spellCheck={false}
           value={text}
-          onChange={(e) => setValues((s) => ({ ...s, [active]: e.target.value }))}
+          aria-invalid={!!problem}
+          onChange={(e) => {
+            const next = e.target.value;
+            setError('');
+            setValues((s) => ({ ...s, [active]: next }));
+          }}
           onKeyDown={(e) => {
             // Tab 键插入两个空格，而不是跳出编辑框
             if (e.key !== 'Tab' || e.shiftKey) return;

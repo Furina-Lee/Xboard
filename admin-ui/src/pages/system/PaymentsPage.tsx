@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpDown, Copy, CreditCard, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import { copyText } from '../../lib/format';
+import { copyText, validPrice } from '../../lib/format';
 import type { PaymentMethod } from '../../lib/types';
-import { Badge, Button, Card, Empty, Field, Input, Menu, PageHeader, Select, Spinner, Switch } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, LoadFailure, Menu, PageHeader, Select, Spinner, Switch } from '../../components/ui';
 import { Drawer, useFeedback } from '../../components/feedback';
 import { SortList } from '../../components/SortList';
 import { DynamicFields, initialDynamicValues, type DynamicSchema } from '../../components/DynamicFields';
@@ -31,6 +31,8 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
   const [loaded, setLoaded] = useState<Record<string, any>>({});
   const [config, setConfig] = useState<Record<string, any>>({});
   const [formLoading, setFormLoading] = useState(false);
+  const [formError, setFormError] = useState<Error | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -38,6 +40,7 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
 
   useEffect(() => {
     setSchema({});
+    setFormError(null);
     setLoaded({});
     setConfig({});
     setError('');
@@ -45,12 +48,12 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
       setFormLoading(false);
       return;
     }
-    let cancelled = false;
+    const ctrl = new AbortController();
     setFormLoading(true);
     // 编辑时带上 id：表单里是这条支付方式已保存的配置（密钥为掩码）
-    api.post<{ data: DynamicSchema }>('/payment/getPaymentForm', { payment: gateway, ...(payment?.payment === gateway ? { id: payment.id } : {}) })
+    api.post<{ data: DynamicSchema }>('/payment/getPaymentForm', { payment: gateway, ...(payment?.payment === gateway ? { id: payment.id } : {}) }, { signal: ctrl.signal })
       .then((r) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted) return;
         const s = r.data ?? {};
         const init = initialDynamicValues(s);
         setSchema(s);
@@ -58,13 +61,13 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
         setConfig(init);
       })
       .catch((e) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted) return;
         setSchema({});
-        setError(e instanceof Error ? e.message : '支付方式表单加载失败');
+        setFormError(e instanceof Error ? e : new Error('请稍后重试'));
       })
-      .finally(() => !cancelled && setFormLoading(false));
-    return () => { cancelled = true; };
-  }, [gateway, payment]);
+      .finally(() => !ctrl.signal.aborted && setFormLoading(false));
+    return () => ctrl.abort();
+  }, [gateway, payment, attempt]);
 
   const epay = ['EPay', 'EPays'].includes(gateway) && Boolean(schema.api_version);
   const v2 = epay && config.api_version === 'v2';
@@ -73,14 +76,15 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
     return v2 ? k !== 'key' : !['merchant_private_key', 'platform_public_key'].includes(k);
   }));
   const submit = async () => {
+    if (busy || formError || methods.loading || methods.error) return;
     if (name.trim().length < 2 || name.trim().length > 30) return setError('显示名称需要 2 到 30 个字');
     if (!gateway) return setError('请选择支付接口');
     if (formLoading || Object.keys(fields).length === 0) return setError('请等待支付表单加载成功');
     if (notifyDomain && !/^https?:\/\/\S+/.test(notifyDomain)) return setError('自定义通知域名需要以 http:// 或 https:// 开头');
+    if (feePercent && !validPrice(feePercent, 100)) return setError('百分比手续费须为 0 至 100，最多两位小数');
+    if (feeFixed && !validPrice(feeFixed)) return setError('固定手续费须为 0 至 21474836.47 元，最多两位小数');
     const pct = feePercent === '' ? null : Number(feePercent);
-    if (pct != null && (Number.isNaN(pct) || pct < 0 || pct > 100)) return setError('百分比手续费需要在 0 到 100 之间');
     const fixed = feeFixed === '' ? null : Math.round(Number(feeFixed) * 100);
-    if (fixed != null && (Number.isNaN(fixed) || fixed < 0)) return setError('固定手续费格式有误');
     setBusy(true);
     setError('');
     try {
@@ -105,8 +109,8 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
 
   const methodList = methods.data ?? [];
   return (
-    <Drawer open title={payment ? '编辑支付方式' : '添加支付方式'} subtitle={payment ? `#${payment.id} · ${payment.payment}` : undefined} onClose={onClose} width={720}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={formLoading || !Object.keys(fields).length} onClick={submit}>保存</Button></>}
+    <Drawer submitting={busy} open title={payment ? '编辑支付方式' : '添加支付方式'} subtitle={payment ? `#${payment.id} · ${payment.payment}` : undefined} onClose={onClose} width={720}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={formLoading || !!formError || methods.loading || !!methods.error || !Object.keys(fields).length} onClick={submit}>保存</Button></>}
     >
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="form-section">基本信息</div>
@@ -114,12 +118,13 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
           <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：支付宝" autoFocus />
         </Field>
         <Field label="支付接口" required hint={payment ? '更换接口后需要重新填写下方配置' : undefined}>
-          <Select value={gateway} onChange={(e) => setGateway(e.target.value)}>
+          <Select value={gateway} disabled={busy || methods.loading || !!methods.error} onChange={(e) => setGateway(e.target.value)}>
             <option value="">{methods.loading ? '加载中…' : '请选择支付接口'}</option>
             {methodList.map((m) => <option key={m} value={m}>{m}</option>)}
-            {gateway && !methodList.includes(gateway) && !methods.loading && <option value={gateway}>{gateway}（未启用）</option>}
+            {gateway && !methodList.includes(gateway) && !methods.loading && !methods.error && <option value={gateway}>{gateway}（未启用）</option>}
           </Select>
         </Field>
+        {methods.error ? <div className="field-full"><LoadFailure title="支付接口列表加载失败" error={methods.error} onRetry={methods.reload} /></div> : null}
         <Field label="图标 URL" full hint="可选，显示在支付方式名称前">
           <Input value={icon} onChange={(e) => setIcon(e.target.value)} placeholder="https://example.com/alipay.svg" />
         </Field>
@@ -136,7 +141,7 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
           <>
             <div className="form-section">接口配置</div>
             <div className="field-full">
-              {formLoading ? <Spinner /> : Object.keys(schema).length === 0 ? (
+              {formLoading ? <Spinner /> : formError ? <LoadFailure title="支付方式表单加载失败" error={formError} onRetry={() => setAttempt((n) => n + 1)} /> : Object.keys(schema).length === 0 ? (
                 <Empty title="这个接口没有需要填写的配置" />
               ) : (
                 <DynamicFields schema={fields} values={config} original={loaded} onChange={(k, v) => setConfig((c) => ({ ...c, [k]: v }))} />
@@ -152,12 +157,15 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
 
 export default function PaymentsPage() {
   const fb = useFeedback();
-  const { data, loading, reload, setData } = useAsync((signal) => api.get<{ data: PaymentMethod[] }>('/payment/fetch', { signal }).then((r) => r.data ?? []), []);
+  const { data, loading, error, reload, setData } = useAsync((signal) => api.get<{ data: PaymentMethod[] }>('/payment/fetch', { signal }).then((r) => r.data ?? []), []);
   const list = useMemo(() => data ?? [], [data]);
   const [editing, setEditing] = useState<PaymentMethod | 'new' | null>(null);
   const [sorting, setSorting] = useState(false);
+  const [toggling, setToggling] = useState(false);
 
   const toggle = async (p: PaymentMethod) => {
+    if (toggling || loading || error) return;
+    setToggling(true);
     // payment/show 是切换接口
     setData(list.map((x) => (x.id === p.id ? { ...x, enable: !x.enable } : x)));
     try {
@@ -165,8 +173,10 @@ export default function PaymentsPage() {
       fb.success(p.enable ? `已停用「${p.name}」` : `已启用「${p.name}」`);
     } catch (e) {
       fb.error(e);
+    } finally {
+      setToggling(false);
+      reload();
     }
-    reload();
   };
 
   const drop = async (p: PaymentMethod) => {
@@ -192,8 +202,8 @@ export default function PaymentsPage() {
         title="支付配置"
         description="用户下单时可选的支付方式，按排序从上到下展示。"
         actions={<>
-          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={list.length < 2}>调整顺序</Button>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加支付方式</Button>
+          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={list.length < 2 || loading || !!error || toggling || sorting}>调整顺序</Button>
+          <Button variant="primary" icon={<Plus size={16} />} disabled={sorting} onClick={() => setEditing('new')}>添加支付方式</Button>
         </>}
       />
       {sorting ? (
@@ -214,9 +224,9 @@ export default function PaymentsPage() {
             }
           }}
         />
-      ) : loading && !data ? <Card><Spinner /></Card> : list.length === 0 ? (
+      ) : loading && !data ? <Card><Spinner /></Card> : error ? <Card><LoadFailure title="支付方式加载失败" error={error} onRetry={reload} /></Card> : list.length === 0 ? (
         <Card>
-          <Empty title="还没有支付方式" description="添加后用户下单时才能付款" icon={<CreditCard size={22} />} action={<Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加支付方式</Button>} />
+          <Empty title="还没有支付方式" description="添加后用户下单时才能付款" icon={<CreditCard size={22} />} action={<Button variant="primary" icon={<Plus size={16} />} disabled={sorting} onClick={() => setEditing('new')}>添加支付方式</Button>} />
         </Card>
       ) : (
         <div className="pay-grid">
@@ -228,7 +238,7 @@ export default function PaymentsPage() {
                   <b>{p.name}</b>
                   <span className="row small muted" style={{ gap: 6 }}><span className="code-chip">{p.payment}</span>#{p.id}</span>
                 </div>
-                <Switch checked={!!p.enable} onChange={() => toggle(p)} label={<span className="sr-only">{p.name} 启用</span>} />
+                <Switch disabled={loading || toggling} checked={!!p.enable} onChange={() => toggle(p)} label={<span className="sr-only">{p.name} 启用</span>} />
               </div>
               <dl className="pay-meta">
                 <div><dt>手续费</dt><dd>{feeText(p)}</dd></div>

@@ -38,14 +38,31 @@ export interface AdvCondition {
   value: string;
 }
 
-export function conditionToFilter(c: AdvCondition): Filter | null {
-  const f = ADV_FIELDS.find((x) => x.id === c.field);
-  if (!f || c.value === '') return null;
-  let v: string | number = c.value;
-  if (f.type === 'gb') v = gbToBytes(Number(c.value));
-  if (f.type === 'date') v = Math.floor(new Date(`${c.value}T00:00:00`).getTime() / 1000);
-  if (c.op === 'contains') return { id: f.id, value: String(v) };
-  return { id: f.id, value: `${c.op}:${v}` };
+// A damaged bookmark must not silently turn a filtered bulk operation into "all users".
+export function readConditions(raw: string | null): AdvCondition[] | null {
+  if (!raw) return [];
+  try {
+    const rows: unknown = JSON.parse(raw);
+    if (!Array.isArray(rows)) return null;
+    const result: AdvCondition[] = [];
+    for (const row of rows) {
+      const field = ADV_FIELDS.find(f => f.id === row?.field);
+      if (!field || !field.ops.includes(row.op) || !['number', 'string'].includes(typeof row.value)) return null;
+      const value = String(row.value).trim();
+      if (!value) return null;
+      if (field.type === 'date') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value))) return null;
+        if (new Date(value).toISOString().slice(0, 10) !== value) return null;
+      }
+      if (field.type === 'gb' && (!/^(?:\d+|\d*\.\d+)$/.test(value) || !Number.isSafeInteger(gbToBytes(Number(value))))) return null;
+      if (['number', 'plan'].includes(field.type) && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) return null;
+      if (['boolean', 'banned'].includes(field.type) && !['0', '1'].includes(value)) return null;
+      result.push({ field: field.id, op: row.op, value });
+    }
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 export function describeCondition(c: AdvCondition, planName: (id: string) => string): string {
@@ -87,8 +104,19 @@ export function buildUserFilters(query: UserQuery): Filter[] {
   if (query.expire === 'permanent') filters.push({ id: 'expired_at', value: 'null:' });
   if (query.inviter) filters.push({ id: 'invite_user_id', value: `eq:${query.inviter}` });
   for (const c of query.adv) {
-    const f = conditionToFilter(c);
-    if (f) filters.push(f);
+    const f = ADV_FIELDS.find(x => x.id === c.field);
+    if (!f || !c.value) continue;
+    if (f.type === 'date') {
+      // Use local midnights, including days on which the time zone offset changes.
+      const date = new Date(`${c.value}T00:00:00`);
+      const start = date.getTime() / 1000;
+      const end = date.setDate(date.getDate() + 1) / 1000;
+      if (c.op === 'eq') filters.push({ id: f.id, value: `gte:${start}` }, { id: f.id, value: `lt:${end}` });
+      else filters.push({ id: f.id, value: c.op === 'gt' ? `gte:${end}` : `lt:${start}` });
+      continue;
+    }
+    const value = f.type === 'gb' ? gbToBytes(Number(c.value)) : c.value;
+    filters.push({ id: f.id, value: c.op === 'contains' ? String(value) : `${c.op}:${value}` });
   }
   return filters;
 }

@@ -12,6 +12,7 @@ export function SendMailModal({ scopeText, body, onClose, defaultSubject = '', d
   const [busy, setBusy] = useState(false);
 
   const send = async () => {
+    if (busy) return;
     if (!subject.trim() || !content.trim()) {
       fb.error('请填写主题和内容');
       return;
@@ -31,10 +32,10 @@ export function SendMailModal({ scopeText, body, onClose, defaultSubject = '', d
   };
 
   return (
-    <Modal open title="发送邮件" subtitle={`收件人：${scopeText}`} onClose={onClose} width={640}
+    <Modal submitting={busy} open title="发送邮件" subtitle={`收件人：${scopeText}`} onClose={onClose} width={640}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           <Button variant="primary" loading={busy} onClick={send}>发送</Button>
         </>
       }

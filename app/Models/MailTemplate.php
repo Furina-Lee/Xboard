@@ -69,7 +69,7 @@ class MailTemplate extends Model
 
         $errors = [];
         foreach ($meta['required_vars'] as $var) {
-            if (strpos($content, '{{' . $var . '}}') === false) {
+            if (!preg_match('/\{\{\s*' . preg_quote($var, '/') . '\s*\}\}/', $content)) {
                 $errors[] = "缺少必要占位符: {{{$var}}}";
             }
         }

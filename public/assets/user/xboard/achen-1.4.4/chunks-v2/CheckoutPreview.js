@@ -1,28 +1,13 @@
 // Use the same Vue runtime, product model, currency formatter and styles as achen 1.4.4.
-import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js';
-import {createPricing, handlingFee} from './CheckoutAmounts.js';
-import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js';
-import {a as money} from './format-C2VUhkBf.js';
-import {r as clean} from './richText-CVMzBGou.js';
-import {p as periods} from './index-u8dOoKxG.js';
-import {u as useUi} from './ui-DORHdVle.js';
-import {local} from './BrowserStorage.js';
+import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js?v=6fde4e5bf099';
+import {createPricing, handlingFee} from './CheckoutAmounts.js?v=6fde4e5bf099';
+import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js?v=6fde4e5bf099';
+import {a as money} from './format-C2VUhkBf.js?v=6fde4e5bf099';
+import {r as clean} from './richText-CVMzBGou.js?v=6fde4e5bf099';
+import {p as periods} from './index-u8dOoKxG.js?v=6fde4e5bf099';
+import {u as useUi} from './ui-DORHdVle.js?v=6fde4e5bf099';
 
-async function order(action, body, signal) {
-  const root = (window.routerBase || '/').replace(/\/$/, '');
-  const res = await fetch(root + '/api/v1/user/order/' + action, {
-    method: body === undefined ? 'GET' : 'POST', signal, cache: 'no-store',
-    headers: {'Content-Type':'application/json', Accept:'application/json', 'Content-Language':'zh-CN', Authorization:local.getItem('auth_data') || ''},
-    body: JSON.stringify(body)
-  });
-  const result = await res.json().catch(() => ({}));
-  if (!res.ok || result.status !== 'success') {
-    const error = new Error(result.message || '读取订单金额失败，请刷新后重试。');
-    error.status = res.status;
-    throw error;
-  }
-  return result.data;
-}
+const order = api.orderRequest;
 
 export default {
   __scopeId: 'data-v-e6649e06',
@@ -31,7 +16,7 @@ export default {
     const plan = ref(null), cycle = ref(''), coupon = ref(''), saving = ref(false);
     const pricing = createPricing({
       ref, preview: (data, signal) => order('preview', data, signal),
-      checkCoupon: data => api.checkCoupon(data.coupon_code, data.plan_id, data.period),
+      checkCoupon: (data, signal) => api.checkCoupon(data.coupon_code, data.plan_id, data.period, signal),
       paymentMethods: signal => order('getPaymentMethod', undefined, signal),
       invalid: () => '无法核对金额，请重新计算。',
       unavailable: () => { error.value = '预览已关闭，请刷新后使用原购买流程。'; }
@@ -76,10 +61,17 @@ export default {
       saving.value = true;
       const seq = generation, selected = method()?.id;
       try {
-        const trade = await order('save', {...request(), expected_amount:quote.value.payable_amount});
+        const trade = await order('save', {
+          ...request(), expected_amount:quote.value.payable_amount, expected_balance:quote.value.balance_amount
+        });
+        if (typeof trade !== 'string' || !trade.trim()) throw Error('订单号为空，请核对订单列表。');
         if (seq === generation) await router.push({name:'payment', params:{tradeNo:trade}, query:{method:selected}});
       } catch (e) {
-        if (seq === generation) { ui.toast(e.message, 'error'); recalculate(); }
+        if (seq === generation) {
+          ui.toast(e.message, 'error');
+          if (e.status === 409) await load(plan.value.id, cycle.value);
+          else recalculate();
+        }
       } finally { saving.value = false; }
     }
 
@@ -110,7 +102,7 @@ export default {
               box('period-grid',Object.keys(periods).filter(k=>p[k]!=null).map(key=>h('button',{
                 key, class:cycle.value===key?'active':'', disabled:saving.value,
                 onClick:()=>{cycle.value=key;recalculate()}
-              },[h('span',null,periods[key]), h('strong',null,money(Number(p[key])))]))),
+              },[h('span',null,periods[key]), h('strong',null,money(key === cycle.value && q ? q.original_amount : Number(p[key])))]))),
               h('p',{class:'period-tip'},'原套餐未到期时，同类套餐不可降级。可折抵金额最高为优惠后价格的 50%。')
             ])
           ]),

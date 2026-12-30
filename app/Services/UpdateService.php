@@ -45,17 +45,17 @@ class UpdateService
             return;
         }
 
-        try {
-            $result = Process::run('git log -1 --format=%cd:%H --date=format:%Y%m%d');
-            if ($result->successful()) {
-                list($date, $hash) = explode(':', trim($result->output()));
-                Cache::forever(self::CACHE_VERSION_DATE, $date);
-                Cache::forever(self::CACHE_VERSION, substr($hash, 0, 7));
-                // Log::info('Version cache updated: ' . $date . '-' . substr($hash, 0, 7));
-                return;
+        if (file_exists(base_path('.git'))) {
+            try {
+                $result = Process::path(base_path())->run(['git', 'log', '-1', '--format=%cd:%H', '--date=format:%Y%m%d']);
+                if ($result->successful() && preg_match('/^(\d{8}):([0-9a-f]{40,64})$/', trim($result->output()), $parts)) {
+                    Cache::forever(self::CACHE_VERSION_DATE, $parts[1]);
+                    Cache::forever(self::CACHE_VERSION, $this->formatCommitHash($parts[2]));
+                    return;
+                }
+            } catch (\Exception $e) {
+                Log::error('Failed to get version with date: ' . $e->getMessage());
             }
-        } catch (\Exception $e) {
-            Log::error('Failed to get version with date: ' . $e->getMessage());
         }
 
         // Fallback
@@ -67,6 +67,9 @@ class UpdateService
 
     public function checkForUpdates(): array
     {
+        if (ctype_digit((string) config('app.version')) || !file_exists(base_path('.git'))) {
+            return $this->getCachedUpdateInfo();
+        }
         try {
             // Get current version commit
             $currentCommit = $this->getCurrentCommit();
@@ -265,12 +268,16 @@ class UpdateService
 
     protected function getCurrentCommit(): string
     {
+        // A source archive may live below a different repository. Rendering
+        // its version must not read that parent or change the user's Git config.
+        if (!file_exists(base_path('.git'))) {
+            return 'unknown';
+        }
         try {
-            // Ensure git configuration is correct
-            Process::run(sprintf('git config --global --add safe.directory %s', base_path()));
-            $result = Process::run('git rev-parse HEAD');
+            $result = Process::path(base_path())->run(['git', 'rev-parse', 'HEAD']);
             $fullHash = trim($result->output());
-            return $fullHash ? $this->formatCommitHash($fullHash) : 'unknown';
+            return $result->successful() && preg_match('/^[0-9a-f]{40,64}$/', $fullHash)
+                ? $this->formatCommitHash($fullHash) : 'unknown';
         } catch (\Exception $e) {
             Log::error('Failed to get current commit: ' . $e->getMessage());
             return 'unknown';
@@ -314,12 +321,6 @@ class UpdateService
     protected function pullLatestCode(): array
     {
         try {
-            // Get current project root directory
-            $basePath = base_path();
-            
-            // Ensure git configuration is correct
-            Process::run(sprintf('git config --global --add safe.directory %s', $basePath));
-            
             // Pull latest code
             Process::run('git fetch origin master');
             Process::run('git reset --hard origin/master');
@@ -422,15 +423,22 @@ class UpdateService
 
     public function getCachedUpdateInfo(): array
     {
-        return Cache::get(self::CACHE_UPDATE_INFO, [
+        $cached = Cache::get(self::CACHE_UPDATE_INFO);
+        if (is_array($cached)) {
+            return $cached + ['is_local_newer' => false];
+        }
+        $version = (string) config('app.version');
+        $current = ctype_digit($version) ? $version : $this->getCurrentCommit();
+        return [
             'has_update' => false,
-            'latest_version' => $this->getCurrentCommit(),
-            'current_version' => $this->getCurrentCommit(),
+            'is_local_newer' => false,
+            'latest_version' => $current,
+            'current_version' => $current,
             'update_logs' => [],
             'download_url' => '',
             'published_at' => '',
             'author' => '',
-        ]);
+        ];
     }
 
     protected function getLocalGitLogs(int $limit = 50): array
@@ -464,4 +472,4 @@ class UpdateService
             return [];
         }
     }
-} 
+}

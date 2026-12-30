@@ -3,6 +3,7 @@
 
 export type FieldType =
   | 'text'
+  | 'textarea'
   | 'url'
   | 'number'
   | 'switch'
@@ -67,7 +68,7 @@ export const SECTIONS: SectionDef[] = [
           { key: 'stop_register', label: '停止新用户注册', type: 'switch', hint: '开启后任何人都将无法注册。' },
           { key: 'ticket_must_wait_reply', label: '工单等待回复限制', type: 'switch', hint: '开启后，用户在管理员回复前无法在同一工单内连续发送消息。' },
           { key: 'try_out_plan_id', label: '注册试用', type: 'plan', hint: '选择注册后赠送试用的套餐，没有选项请先到套餐管理添加。' },
-          { key: 'try_out_hour', label: '注册试用时长', type: 'number', suffix: '小时', when: (v) => Number(v.try_out_plan_id) > 0 },
+          { key: 'try_out_hour', label: '注册试用时长', type: 'number', suffix: '小时', step: '0.1', hint: '支持小数，如 0.5 小时为 30 分钟。', when: (v) => Number(v.try_out_plan_id) > 0 },
         ],
       },
       {
@@ -155,6 +156,7 @@ export const SECTIONS: SectionDef[] = [
             ],
           },
           { key: 'default_remind_expire', label: '新用户默认开启到期提醒', type: 'switch', hint: '新注册用户的「到期邮件提醒」默认开启。' },
+          { key: 'default_remind_traffic', label: '新用户默认开启流量提醒', type: 'switch', hint: '新用户使用 80% 流量时提醒，不改动已有用户的通知偏好。' },
         ],
       },
       {
@@ -171,6 +173,8 @@ export const SECTIONS: SectionDef[] = [
           { key: 'subscribe_path', label: '订阅路径', type: 'text', placeholder: 's', hint: '订阅地址格式为 /{路径}/xxxxxxxx，修改后可能需要重启服务才能生效。' },
           { key: 'show_info_to_server_enable', label: '在订阅中展示订阅信息', type: 'switch', hint: '开启后用户订阅节点时会输出剩余流量、到期时间等信息。' },
           { key: 'show_protocol_to_server_enable', label: '线路名称中显示协议', type: 'switch', hint: '开启后订阅线路会附带协议名称，例如 [Hy2]香港。' },
+          { key: 'loon_full_config_enable', label: 'Loon 默认下发完整配置', type: 'switch', hint: '开启后 Loon 默认使用订阅模板，显式指定的订阅格式优先。' },
+          { key: 'subscribe_ua_rules', label: '客户端识别规则', type: 'textarea', full: true, placeholder: 'example-client=clashmeta', hint: '每行填写 客户端关键词=模板名。优先匹配最长的关键词，留空使用默认识别。' },
         ],
       },
     ],
@@ -207,10 +211,10 @@ export const SECTIONS: SectionDef[] = [
       {
         title: '三级分销',
         fields: [
-          { key: 'commission_distribution_enable', label: '三级分销', type: 'switch', hint: '开启后佣金按下面三级比例分成，三级合计请不要超过 100%。', full: true },
-          { key: 'commission_distribution_l1', label: '一级邀请人比例', type: 'number', suffix: '%', when: (v) => !!v.commission_distribution_enable },
-          { key: 'commission_distribution_l2', label: '二级邀请人比例', type: 'number', suffix: '%', when: (v) => !!v.commission_distribution_enable },
-          { key: 'commission_distribution_l3', label: '三级邀请人比例', type: 'number', suffix: '%', when: (v) => !!v.commission_distribution_enable },
+          { key: 'commission_distribution_enable', label: '三级分销', type: 'switch', hint: '开启后佣金按下面三级比例分成，每级最多两位小数，合计不超过 100%。', full: true },
+          { key: 'commission_distribution_l1', label: '一级邀请人比例', type: 'number', suffix: '%', step: '0.01', when: (v) => !!v.commission_distribution_enable },
+          { key: 'commission_distribution_l2', label: '二级邀请人比例', type: 'number', suffix: '%', step: '0.01', when: (v) => !!v.commission_distribution_enable },
+          { key: 'commission_distribution_l3', label: '三级邀请人比例', type: 'number', suffix: '%', step: '0.01', when: (v) => !!v.commission_distribution_enable },
         ],
       },
     ],
@@ -315,6 +319,7 @@ export const SUBSCRIBE_TEMPLATES = [
   { key: 'subscribe_template_singbox', label: 'Sing-box', lang: 'JSON' },
   { key: 'subscribe_template_surge', label: 'Surge', lang: 'INI' },
   { key: 'subscribe_template_surfboard', label: 'Surfboard', lang: 'INI' },
+  { key: 'subscribe_template_loon', label: 'Loon', lang: 'INI' },
 ] as const;
 
 /** 与后端 SENSITIVE_MASK 一致（16 个星号） */

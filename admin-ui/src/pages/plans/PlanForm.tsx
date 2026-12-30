@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Wand2 } from 'lucide-react';
 import { Drawer, useFeedback } from '../../components/feedback';
-import { Button, Checkbox, Field, Input, Select, Textarea } from '../../components/ui';
+import { Button, Checkbox, Field, Input, OptionStatus, Select, Textarea } from '../../components/ui';
 import { api } from '../../lib/api';
-import { useGroups } from '../../lib/catalog';
+import { useGroupCatalog } from '../../lib/catalog';
+import { validPrice } from '../../lib/format';
 import { RESET_METHODS, type Plan } from '../../lib/types';
 import { TagInput } from '../../components/TagInput';
 
@@ -38,7 +39,8 @@ interface Props {
  */
 export function PlanForm({ plan, onClose, onSaved }: Props) {
   const fb = useFeedback();
-  const groups = useGroups();
+  const groupQuery = useGroupCatalog();
+  const { groups } = groupQuery;
   const [name, setName] = useState(plan?.name ?? '');
   const [groupId, setGroupId] = useState(str(plan?.group_id));
   const [transfer, setTransfer] = useState(str(plan?.transfer_enable));
@@ -57,15 +59,18 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
 
   const autoFill = () => {
     const base = Number(prices.monthly);
-    if (!base || base <= 0) {
+    if (!validPrice(prices.monthly) || base <= 0) {
       setError('先填写月付价格，再按折扣自动计算其他周期');
       return;
     }
     setError('');
     const next = { ...prices };
+    const monthlyCents = Math.round(base * 100);
     for (const p of PRICE_PERIODS) {
       if (p.key === 'monthly' || p.key === 'onetime' || p.key === 'reset_traffic') continue;
-      next[p.key] = (Math.round(base * p.months * p.discount * 100) / 100).toString();
+      const percent = Math.round(p.discount * 100);
+      const cents = Math.round(monthlyCents * p.months * percent / 100);
+      next[p.key] = (cents / 100).toString();
     }
     setPrices(next);
   };
@@ -76,14 +81,15 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
   };
 
   const submit = async () => {
+    if (busy) return;
     setError('');
     if (!name.trim()) return setError('请填写套餐名称');
-    if (!transfer || isNaN(Number(transfer)) || Number(transfer) < 1 || !Number.isInteger(Number(transfer))) return setError('流量必须是大于 0 的整数（GB）');
+    if (!transfer || isNaN(Number(transfer)) || Number(transfer) < 1 || Number(transfer) > 2147483647 || !Number.isInteger(Number(transfer))) return setError('流量必须是大于 0 的整数（GB）');
     for (const [k, v] of Object.entries(prices)) {
-      if (v.trim() !== '' && (isNaN(Number(v)) || Number(v) < 0)) return setError(`${PRICE_PERIODS.find((p) => p.key === k)?.label}价格格式不对`);
+      if (v.trim() !== '' && !validPrice(v)) return setError(`${PRICE_PERIODS.find((p) => p.key === k)?.label}价格须为 0 至 21474836.47 元，最多两位小数`);
     }
     for (const [label, v] of [['限速', speed], ['设备数', devices], ['最大用户数', capacity]] as const) {
-      if (v.trim() !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0)) return setError(`${label}必须是不小于 0 的整数`);
+      if (v.trim() !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0 || Number(v) > 2147483647)) return setError(`${label}必须是不小于 0 的整数`);
     }
     if (forceUpdate) {
       const ok = await fb.confirm({
@@ -120,7 +126,7 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
   };
 
   return (
-    <Drawer
+    <Drawer submitting={busy}
       open
       title={plan ? `编辑套餐：${plan.name}` : '添加套餐'}
       subtitle={plan ? `#${plan.id} · ${plan.users_count ?? 0} 个用户在用` : '价格留空表示不售卖该周期'}
@@ -134,7 +140,7 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
               <span className="small">同时更新已购用户的权限组、流量、限速和设备数</span>
             </label>
           )}
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           <Button variant="primary" loading={busy} onClick={submit}>{plan ? '保存' : '添加'}</Button>
         </>
       }
@@ -144,9 +150,11 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
         <Field label="套餐名称" required full>
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={250} placeholder="例如：标准套餐" />
         </Field>
+        <OptionStatus label="权限组" query={groupQuery} />
         <Field label="权限组" hint="用户能使用哪些节点由权限组决定">
-          <Select value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+          <Select value={groupId} disabled={groupQuery.loading || !!groupQuery.error} onChange={(e) => setGroupId(e.target.value)}>
             <option value="">不指定</option>
+            {groupId && !groups.some((g) => String(g.id) === groupId) && <option value={groupId}>权限组 #{groupId}</option>}
             {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
           </Select>
         </Field>
@@ -169,7 +177,7 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
         <Field label="设备数限制" hint="留空不限制">
           <Input value={devices} onChange={(e) => setDevices(e.target.value)} inputMode="numeric" suffix="台" placeholder="不限" />
         </Field>
-        <Field label="最大用户数" hint="售出上限，留空不限制">
+        <Field label="最大用户数" hint="留空不限制，填 0 时视为售罄">
           <Input value={capacity} onChange={(e) => setCapacity(e.target.value)} inputMode="numeric" suffix="人" placeholder="不限" />
         </Field>
 
@@ -178,6 +186,7 @@ export function PlanForm({ plan, onClose, onSaved }: Props) {
           <span className="grow" />
           <Button size="sm" variant="ghost" icon={<Wand2 size={14} />} onClick={autoFill}>按月付价自动计算</Button>
         </div>
+        <div className="field-full muted small">留空表示不售卖，填 0 表示该周期免费。</div>
         <div className="field-full price-grid">
           {PRICE_PERIODS.map((p) => (
             <label key={p.key} className="price-cell">

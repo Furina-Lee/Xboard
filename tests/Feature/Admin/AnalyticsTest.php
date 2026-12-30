@@ -161,6 +161,56 @@ class AnalyticsTest extends TestCase
         $this->assertNull($month['rates']['3']);
     }
 
+    public function test_retention_endpoint_includes_a_cohort_old_enough_to_measure_six_months(): void
+    {
+        $first = today()->startOfMonth()->subMonths(7)->addDay()->timestamp;
+        $this->order($this->user(['created_at' => $first]), [
+            'created_at' => $first, 'total_amount' => 500, 'period' => 'year_price',
+        ]);
+        $response = app(AnalyticsController::class)->retention(Request::create('/', 'GET'));
+        $rows = collect($response->getData(true)['data']['cohorts']);
+        $earlier = $rows->firstWhere('month', date('Y-m', $first));
+        $this->assertNotNull($earlier);
+        $this->assertSame(1, $earlier['eligible'][6]);
+        $this->assertEquals(100, $earlier['rates'][6]);
+        $this->assertNull($rows->last()['rates'][6]);
+    }
+
+    public function test_retention_follows_real_month_ends_and_replaces_the_remaining_term_on_a_plan_switch(): void
+    {
+        $service = new AnalyticsService();
+        $first = strtotime('2024-01-31 17:00:00');
+        $switch = strtotime('2024-02-14 12:00:00');
+        $grace = AnalyticsService::RENEW_GRACE_SECONDS;
+        $this->assertSame([[$first, strtotime('2024-02-29 17:00:00') + $grace]], $service->coverage([
+            ['created_at' => $first, 'period' => 'month_price'],
+        ]));
+        foreach (['onetime_price', 'yearly'] as $oldPeriod) {
+            $this->assertSame([[$first, strtotime('2024-03-14 12:00:00') + $grace]], $service->coverage([
+                ['created_at' => $first, 'period' => $oldPeriod],
+                ['created_at' => $switch, 'period' => 'monthly', 'type' => Order::TYPE_UPGRADE],
+            ]));
+        }
+    }
+
+    public function test_funnel_counts_same_day_by_calendar_date_and_monthly_uses_the_overview_reset_category(): void
+    {
+        $start = strtotime('2021-02-01');
+        $next = strtotime('+1 day', $start);
+        $user = $this->user(['created_at' => $next - 60]);
+        $this->order($user, [
+            'created_at' => $next + 60, 'period' => 'reset_price', 'total_amount' => 99,
+        ]);
+        $service = new AnalyticsService();
+        $funnel = $service->funnel($start, $next);
+        $this->assertSame(1, $funnel['groups']['all']['paid_7d']);
+        $this->assertSame(0.0, $funnel['same_day_share']);
+        $report = $service->monthly(2021)[1];
+        $this->assertSame(99, $report['reset']);
+        $this->assertSame(0, $report['new']);
+        $this->assertSame($report['income'], $report['new'] + $report['renew'] + $report['upgrade'] + $report['reset']);
+    }
+
     public function test_overview_rejects_range_over_one_year(): void
     {
         $controller = app(AnalyticsController::class);

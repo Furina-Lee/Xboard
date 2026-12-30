@@ -10,9 +10,20 @@ use Illuminate\Support\Facades\Log;
 
 class RouteController extends Controller
 {
+    private static function matchLines(mixed $lines): array
+    {
+        // An older editor removed empty lines without reindexing, so the JSON can be an object.
+        return collect($lines)
+            ->filter(fn ($line) => is_scalar($line) && trim((string) $line) !== '')
+            ->map(fn ($line) => (string) $line)
+            ->values()->all();
+    }
+
     public function fetch(Request $request)
     {
-        $routes = ServerRoute::get();
+        $routes = ServerRoute::get()->each(function (ServerRoute $route) {
+            $route->match = self::matchLines($route->match);
+        });
         return [
             'data' => $routes
         ];
@@ -31,11 +42,16 @@ class RouteController extends Controller
             'action.required' => '动作类型不能为空',
             'action.in' => '动作类型参数有误'
         ]);
-        $params['match'] = array_filter($params['match']);
-        // TODO: remove on 1.8.0
+        $params['match'] = self::matchLines($params['match']);
+        if (!$params['match']) {
+            return $this->fail([422, '请至少填写一条匹配规则']);
+        }
         if ($request->input('id')) {
             try {
                 $route = ServerRoute::find($request->input('id'));
+                if (!$route) {
+                    return $this->fail([404, '路由已删除或不存在']);
+                }
                 $route->update($params);
                 return $this->success(true);
             } catch (\Exception $e) {

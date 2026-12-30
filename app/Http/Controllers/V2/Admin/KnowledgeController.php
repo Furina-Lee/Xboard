@@ -5,19 +5,18 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\KnowledgeSave;
-use App\Http\Requests\Admin\KnowledgeSort;
 use App\Models\Knowledge;
+use App\Services\AdminSortService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 
 class KnowledgeController extends Controller
 {
     public function fetch(Request $request)
     {
         if ($request->input('id')) {
-            $knowledge = Knowledge::find($request->input('id'))->toArray();
+            $knowledge = Knowledge::find($request->input('id'));
             if (!$knowledge)
-                return $this->fail([400202, '知识不存在']);
+                return $this->fail([404, '文章已删除或不存在']);
             return $this->success($knowledge);
         }
         $data = Knowledge::select(['title', 'id', 'updated_at', 'category', 'show'])
@@ -40,11 +39,12 @@ class KnowledgeController extends Controller
                 return $this->fail([500, '创建失败']);
             }
         } else {
-            try {
-                Knowledge::find($request->input('id'))->update($params);
-            } catch (\Exception $e) {
-                \Log::error($e);
-                return $this->fail([500, '创建失败']);
+            $knowledge = Knowledge::find($request->input('id'));
+            if (!$knowledge) {
+                return $this->fail([404, '文章已删除或不存在']);
+            }
+            if (!$knowledge->update($params)) {
+                return $this->fail([500, '保存失败']);
             }
         }
 
@@ -72,24 +72,7 @@ class KnowledgeController extends Controller
 
     public function sort(Request $request)
     {
-        $request->validate([
-            'ids' => 'required|array'
-        ], [
-            'ids.required' => '参数有误',
-            'ids.array' => '参数有误'
-        ]);
-        try {
-            DB::beginTransaction();
-            foreach ($request->input('ids') as $k => $v) {
-                $knowledge = Knowledge::find($v);
-                $knowledge->timestamps = false;
-                $knowledge->update(['sort' => $k + 1]);
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw new ApiException('保存失败');
-        }
+        AdminSortService::byIds(Knowledge::class, $request->input('ids'), timestamps: false);
         return $this->success(true);
     }
 

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Eye, EyeOff, KeyRound, Wand2 } from 'lucide-react';
-import type { Plan } from '../../lib/types';
-import { Field, Input, Select, Switch, Textarea } from '../../components/ui';
+import { usePlanCatalog } from '../../lib/catalog';
+import { Field, Input, OptionStatus, Select, Switch, Textarea } from '../../components/ui';
 import { SECRET_MASK, type FieldDef } from './schema';
 
 function randomToken(len = 32): string {
@@ -78,12 +78,27 @@ function ListInput({ value, onChange, sep, placeholder, label }: { value: unknow
   return <Textarea aria-label={label} value={text} rows={5} placeholder={placeholder} onChange={(e) => change(e.target.value)} />;
 }
 
-export function SettingField({ def, value, original, onChange, plans }: {
+function PlanSetting({ label, def, value, onChange }: { label: ReactNode; def: FieldDef; value: string; onChange: (id: number) => void }) {
+  const query = usePlanCatalog();
+  return (
+    <>
+      <OptionStatus label="套餐" query={query} />
+      <Field label={label} hint={def.hint} full={def.full}>
+        <Select value={value} disabled={query.loading || !!query.error} onChange={(e) => onChange(Number(e.target.value))}>
+          <option value="0">关闭</option>
+          {Number(value) > 0 && !query.plans.some((p) => String(p.id) === value) && <option value={value}>套餐 #{value}</option>}
+          {query.plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select>
+      </Field>
+    </>
+  );
+}
+
+export function SettingField({ def, value, original, onChange }: {
   def: FieldDef;
   value: any;
   original: any;
   onChange: (v: any) => void;
-  plans: Plan[];
 }) {
   const dirty = (Array.isArray(value) || Array.isArray(original)) ? JSON.stringify(value ?? []) !== JSON.stringify(original ?? []) : String(value ?? '') !== String(original ?? '');
   const label = <>{def.label}{dirty && <span className="dirty-dot" title="已修改，尚未保存" />}</>;
@@ -107,6 +122,10 @@ export function SettingField({ def, value, original, onChange, plans }: {
 
   let control;
   switch (def.type) {
+    case 'textarea':
+      control = <Textarea aria-label={def.label} value={value ?? ''} rows={5} maxLength={4096} spellCheck={false}
+        placeholder={def.placeholder} onChange={e => onChange(e.target.value)} />;
+      break;
     case 'select':
       control = (
         <Select value={String(value ?? '')} onChange={(e) => {
@@ -118,13 +137,7 @@ export function SettingField({ def, value, original, onChange, plans }: {
       );
       break;
     case 'plan':
-      control = (
-        <Select value={String(value ?? 0)} onChange={(e) => onChange(Number(e.target.value))}>
-          <option value="0">关闭</option>
-          {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </Select>
-      );
-      break;
+      return <PlanSetting label={label} def={def} value={String(value || 0)} onChange={onChange} />;
     case 'secret':
       control = <SecretInput label={def.label} value={value ?? ''} original={original ?? ''} onChange={onChange} placeholder={def.placeholder} generate={def.key === 'server_token'} />;
       break;

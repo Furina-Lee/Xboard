@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, BookOpen, Download, ExternalLink, Plug, Power, PowerOff, Search, Settings2, ShieldCheck, Trash2, Upload, XCircle } from 'lucide-react';
 import { api } from '../../lib/api';
+import { loadPluginAssets } from '../../lib/pluginAssets';
 import { useAsync } from '../../lib/hooks';
 import type { PluginAction, PluginInfo } from '../../lib/types';
 import { legacyUrl } from '../../nav';
@@ -21,21 +22,29 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
   const [error, setError] = useState('');
   const [actions, setActions] = useState<PluginAction[]>([]);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    api.get<{ data: DynamicSchema; actions?: PluginAction[] }>('/plugin/config', { params: { code: plugin.code } })
+    const controller = new AbortController();
+    api.get<{ data: DynamicSchema; actions?: PluginAction[] }>('/plugin/config', { params: { code: plugin.code }, signal: controller.signal })
       .then((r) => {
+        if (controller.signal.aborted) return;
         const s = r.data ?? {};
         const init = initialDynamicValues(s);
         setSchema(s);
-        setActions(Array.isArray(r.actions) ? r.actions : []);
+        setActions(Array.isArray(r.actions) ? r.actions : Array.isArray(plugin.actions) ? plugin.actions : []);
         setLoaded(init);
         setValues(init);
       })
-      .catch((e) => { setSchema({}); setError(e instanceof Error ? e.message : '配置加载失败'); });
-  }, [plugin.code]);
+      .catch((e) => {
+        if (!controller.signal.aborted) setLoadFailure(e instanceof Error ? e.message : '请稍后重试');
+      });
+    return () => controller.abort();
+  }, [plugin.code, plugin.actions, attempt]);
 
   const runAction = async (action: PluginAction) => {
+    if (busy || actionBusy) return;
     if (action.confirm && !(await fb.confirm({ title: action.label, description: action.confirm, confirmText: '继续执行' }))) return;
     setActionBusy(action.id);
     try {
@@ -53,6 +62,7 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
   };
 
   const submit = async () => {
+    if (busy || actionBusy || !schema || !Object.keys(schema).length) return;
     setBusy(true);
     setError('');
     try {
@@ -67,10 +77,12 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
   };
 
   return (
-    <Drawer open title={`${plugin.name} 配置`} subtitle={`${plugin.code} · v${plugin.version}`} onClose={onClose} width={680}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!schema || !Object.keys(schema).length} onClick={submit}>保存</Button></>}
+    <Drawer submitting={busy} open title={`${plugin.name} 配置`} subtitle={`${plugin.code} · v${plugin.version}`} onClose={onClose} width={680}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!!actionBusy || !schema || !Object.keys(schema).length} onClick={submit}>保存</Button></>}
     >
-      {!schema ? <Spinner /> : Object.keys(schema).length === 0 ? <Empty title="这个插件没有可配置的项目" /> : (
+      {loadFailure ? <Empty title="插件配置加载失败" description={loadFailure}
+        action={<Button onClick={() => { setLoadFailure(''); setAttempt((n) => n + 1); }}>重试</Button>} />
+        : !schema ? <Spinner /> : Object.keys(schema).length === 0 ? <Empty title="这个插件没有可配置的项目" /> : (
         <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <DynamicFields schema={schema} values={values} original={loaded} onChange={(k, v) => setValues((s) => ({ ...s, [k]: v }))} />
         </form>
@@ -80,7 +92,7 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
           <div><b>快捷操作</b><span>由插件提供的管理操作</span></div>
         </div>
         <div className="plugin-config-actions-list">
-          {actions.map((action) => <Button key={action.id} size="sm" variant="ghost" loading={actionBusy === action.id}
+          {actions.map((action) => <Button key={action.id} size="sm" variant="ghost" loading={actionBusy === action.id} disabled={busy || !!actionBusy}
             title={action.description || action.label} onClick={() => runAction(action)}>
             {action.label}
           </Button>)}
@@ -93,7 +105,11 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
 
 export default function PluginsPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: PluginInfo[] }>('/plugin/getPlugins', { signal }).then((r) => r.data ?? []), []);
+  const { data, loading, error: listError, reload } = useAsync(async (signal) => {
+    const { data } = await api.get<{ data: PluginInfo[] }>('/plugin/getPlugins', { signal });
+    if (!Array.isArray(data)) throw new Error('插件列表格式有误');
+    return data;
+  }, []);
   const plugins = useMemo(() => data ?? [], [data]);
   const [type, setType] = useState<TypeFilter>('all');
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -104,34 +120,20 @@ export default function PluginsPage() {
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const [assetFailures, setAssetFailures] = useState<Record<string, boolean>>({});
+  const [assetRetry, setAssetRetry] = useState(0);
   useEffect(() => {
+    let active = true;
     for (const plugin of plugins) {
       const assets = plugin.admin_assets;
       if (!plugin.is_installed || !plugin.is_enabled || !assets?.script) continue;
-
-      const scriptId = assets.script_id || `xboard-plugin-${plugin.code}-admin-script`;
-      if (document.getElementById(scriptId)) continue;
-
-      const styleLoaded = [...document.querySelectorAll<HTMLLinkElement>('link[data-xboard-plugin-style]')]
-        .some((link) => link.dataset.xboardPluginStyle === plugin.code);
-      if (assets.style && !styleLoaded) {
-        const style = document.createElement('link');
-        style.rel = 'stylesheet';
-        style.href = assets.style;
-        style.dataset.xboardPluginStyle = plugin.code;
-        document.head.append(style);
-      }
-
-      const script = document.createElement('script');
-      script.id = scriptId;
-      script.src = assets.script;
-      script.defer = true;
-      script.dataset.xboardPlugin = plugin.code;
-      if (assets.api_base) script.dataset.apiBase = assets.api_base;
-      if (assets.style) script.dataset.styleUrl = assets.style;
-      document.head.append(script);
+      const mark = (failed: boolean) => {
+        if (active) setAssetFailures((prev) => !!prev[plugin.code] === failed ? prev : { ...prev, [plugin.code]: failed });
+      };
+      loadPluginAssets(plugin.code, assets).then(() => mark(false), () => mark(true));
     }
-  }, [plugins]);
+    return () => { active = false; };
+  }, [plugins, assetRetry]);
 
   const rows = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -205,7 +207,9 @@ export default function PluginsPage() {
             { value: 'available', label: `未安装 ${count((p) => !p.is_installed)}` },
           ]} />
         </div>
-        {loading && !data ? <Spinner /> : rows.length === 0 ? (
+        {loading && !data ? <Spinner /> : listError ? (
+          <Empty title="插件列表加载失败" action={<Button onClick={reload}>重试</Button>} />
+        ) : rows.length === 0 ? (
           <Empty title={plugins.length ? '没有匹配的插件' : '还没有插件'} icon={<Plug size={22} />} />
         ) : (
           <ul className="plugin-list">
@@ -219,7 +223,7 @@ export default function PluginsPage() {
                   onClick: () => act(p, 'delete', { title: `删除插件「${p.name}」？`, description: '会从服务器上删除插件文件，无法恢复。', confirmText: '删除', danger: true }) },
               ].filter((m) => !m.hidden);
               return (
-                <li key={p.code} className={p.is_installed ? '' : 'is-muted'} data-plugin-code={p.code} data-plugin-name={p.name}>
+                <li key={p.code} className={p.is_installed ? '' : 'is-muted'} data-plugin-code={p.code} data-plugin-name={p.name} data-plugin-enabled={!!p.is_enabled}>
                   <span className={`plugin-icon plugin-${p.type}`}>{p.type === 'payment' ? '¥' : <Plug size={18} />}</span>
                   <div className="plugin-main">
                     {/* Some installed plugins locate their native entry by querying an exact <code> node. */}
@@ -233,6 +237,11 @@ export default function PluginsPage() {
                       {p.need_upgrade && <Badge tone="danger">有新版本</Badge>}
                     </div>
                     <p className="plugin-desc">{p.description}</p>
+                    {p.is_enabled && p.admin_assets && assetFailures[p.code] && (
+                      <div className="small" role="alert">
+                        管理资源加载失败 <button type="button" className="link-btn" onClick={() => setAssetRetry((n) => n + 1)}>重新加载</button>
+                      </div>
+                    )}
                     <span className="small muted">{p.code} · 作者 {p.author || '未知'}</span>
                   </div>
                   <div className="plugin-actions">

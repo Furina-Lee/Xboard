@@ -130,7 +130,7 @@ export default function RiskPage() {
     { key: 'ip', label: '同 IP 批量注册', icon: <Network size={15} />, count: regIp.data?.data.length, hint: '最近 30 天同一个 IP 注册了 3 个及以上账号。注册 IP 从这个版本上线起开始记录。' },
   ];
   const current = tabs.find((t) => t.key === tab)!;
-  const state = { shared, traffic, invite, ip: regIp }[tab];
+  const states = { shared, traffic, invite, ip: regIp };
 
   return (
     <>
@@ -139,7 +139,7 @@ export default function RiskPage() {
         {tabs.map((t) => (
           <button key={t.key} type="button" className={`kpi-mini${t.key === tab ? ' is-active' : ''}${t.count ? ' is-danger' : ''}`} onClick={() => setSp(t.key === 'shared' ? {} : { tab: t.key })}>
             <span>{t.icon}{t.label}</span>
-            <b>{t.count ?? '…'}</b>
+            <b>{states[t.key].error ? '—' : states[t.key].loading ? '…' : t.count ?? 0}</b>
           </button>
         ))}
       </div>
@@ -149,11 +149,11 @@ export default function RiskPage() {
         padded={false}
       >
         <p className="risk-hint">{current.hint}</p>
-        {tab === 'shared' && <DataTable columns={sharedCols} rows={shared.data?.data ?? []} rowKey={(r) => r.id} loading={shared.loading} empty={<Empty title="没有发现共享账号" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
-        {tab === 'traffic' && <DataTable columns={trafficCols} rows={traffic.data?.data ?? []} rowKey={(r) => r.id} loading={traffic.loading} empty={<Empty title="没有流量突增的用户" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
-        {tab === 'invite' && <DataTable columns={inviteCols} rows={invite.data?.data ?? []} rowKey={(r) => r.id} loading={invite.loading} empty={<Empty title="没有邀请 3 人以上的邀请人" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
-        {tab === 'ip' && <DataTable columns={ipCols} rows={regIp.data?.data ?? []} rowKey={(r) => r.ip} loading={regIp.loading} empty={<Empty title="没有同 IP 批量注册" icon={<ShieldCheck size={22} />} />} />}
-        {!state.loading && state.error ? <Empty title="加载失败" action={<Button onClick={state.reload}>重试</Button>} /> : null}
+        {tab === 'shared' && <DataTable columns={sharedCols} rows={shared.loading ? [] : shared.data?.data ?? []} rowKey={(r) => r.id} loading={shared.loading} error={shared.error} onRetry={shared.reload} empty={<Empty title="没有发现共享账号" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
+        {tab === 'traffic' && <DataTable columns={trafficCols} rows={traffic.loading ? [] : traffic.data?.data ?? []} rowKey={(r) => r.id} loading={traffic.loading} error={traffic.error} onRetry={traffic.reload} empty={<Empty title="没有流量突增的用户" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
+        {tab === 'invite' && <DataTable columns={inviteCols} rows={invite.loading ? [] : invite.data?.data ?? []} rowKey={(r) => r.id} loading={invite.loading} error={invite.error} onRetry={invite.reload} empty={<Empty title="没有邀请 3 人以上的邀请人" icon={<ShieldCheck size={22} />} />} rowClassName={(r) => (r.banned ? 'is-muted' : undefined)} />}
+        {tab === 'ip' && <DataTable columns={ipCols} rows={regIp.loading ? [] : regIp.data?.data ?? []} rowKey={(r) => r.ip} loading={regIp.loading} error={regIp.error} onRetry={regIp.reload} empty={<Empty title="没有同 IP 批量注册" icon={<ShieldCheck size={22} />} />} />}
+
       </Card>
     </>
   );

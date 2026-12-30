@@ -107,6 +107,9 @@ class OperationsTest extends TestCase
         $this->assertCount(3, $trend['nodes']);
         $this->assertEquals(5, $trend['nodes'][0]['offline_minutes_7d']);
         $this->assertCount(14, $trend['nodes'][0]['traffic_14d']);
+        $this->assertCount(14, $trend['day_labels']);
+        $this->assertSame(date('Y-m-d', $trend['day_start']), $trend['day_labels'][0]);
+        $this->assertSame(date('Y-m-d'), $trend['day_labels'][13]);
         $this->assertCount(24, $trend['nodes'][0]['online_24h']);
 
         Cache::put('ADMIN_ALERTS:' . intdiv(time(), 60), [['key' => 'server_offline']], 60);

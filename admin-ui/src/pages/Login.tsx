@@ -17,6 +17,7 @@ export function LoginPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!email.trim() || !password) {
       setError('请输入邮箱和密码');
       return;

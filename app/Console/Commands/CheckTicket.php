@@ -38,14 +38,13 @@ class CheckTicket extends Command
      */
     public function handle()
     {
-        Ticket::where('status', 0)
-            ->where('updated_at', '<=', time() - 24 * 3600)
+        // Keep the deadline and reply state in the update itself. A user can
+        // reply between a scheduled scan and a later per-ticket save.
+        Ticket::where('status', Ticket::STATUS_OPENING)
+            ->where('updated_at', '<=', now()->timestamp - 86400)
             ->where('reply_status', Ticket::REPLY_STATUS_REPLIED)
-            ->lazyById(200)
-            ->each(function ($ticket) {
-                if ($ticket->user_id === $ticket->last_reply_user_id) return;
-                $ticket->status = Ticket::STATUS_CLOSED;
-                $ticket->save();
-            });
+            ->where(fn ($query) => $query->whereNull('last_reply_user_id')
+                ->orWhereColumn('user_id', '<>', 'last_reply_user_id'))
+            ->update(['status' => Ticket::STATUS_CLOSED]);
     }
 }

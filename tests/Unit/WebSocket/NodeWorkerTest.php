@@ -144,6 +144,102 @@ class NodeWorkerTest extends TestCase
         $this->assertNull(NodeRegistry::getMachine($machine->id));
     }
 
+    public function test_moving_a_node_to_a_second_live_machine_keeps_the_source_available_for_its_other_nodes(): void
+    {
+        [$source, [$moving, $kept]] = $this->makeMachineWithNodes(2);
+        [$target, [$other]] = $this->makeMachineWithNodes(1);
+        $old = new FakeNodeConnection();
+        $new = new FakeNodeConnection();
+        $this->connect($old, $source);
+        $this->connect($new, $target);
+        $this->drain();
+        Server::whereKey($moving)->update(['machine_id' => $target->id]);
+
+        // The destination notification can arrive before the source notification.
+        $this->syncNodes($target, [$other, $moving]);
+        $this->assertFalse($old->closed);
+        $this->assertTrue(NodeRegistry::isOnline($kept));
+        $this->assertSame($old, NodeRegistry::getMachine($source->id));
+        $this->assertSame($new, NodeRegistry::get($moving));
+        $this->syncNodes($source, [$kept]);
+        $this->assertSame($new, NodeRegistry::get($moving));
+        $this->assertTrue(Cache::has("node_ws_alive:{$moving}"));
+        $this->drain();
+        $this->assertSame(['sync.config', 'sync.users'], array_slice($new->sentEvents(), -2));
+        $this->assertSame($moving, end($new->sent)['data']['node_id']);
+        $this->assertTrue(NodeRegistry::send($kept, 'sync.users', ['users' => []]));
+        $this->assertSame($kept, end($old->sent)['data']['node_id']);
+        ($this->callbacks->onClose)($old);
+        $this->assertTrue(NodeRegistry::isOnline($moving));
+        $this->assertTrue(NodeRegistry::isOnline($other));
+    }
+
+    public function test_switching_to_standalone_before_detach_keeps_the_other_machine_nodes_connected(): void
+    {
+        admin_setting(['server_token' => 'test-token']);
+        [$machine, [$moving, $kept]] = $this->makeMachineWithNodes(2);
+        $shared = new FakeNodeConnection();
+        $single = new FakeNodeConnection();
+        $this->connect($shared, $machine);
+        Server::whereKey($moving)->update(['machine_id' => null]);
+
+        // The standalone agent starts before the worker receives the machine update.
+        ($this->callbacks->onWebSocketConnect)($single, "/ws?node_id={$moving}&token=test-token");
+        $this->assertFalse($shared->closed);
+        $this->syncNodes($machine, [$kept]);
+        $this->drain();
+        $this->assertSame($single, NodeRegistry::get($moving));
+        $this->assertTrue(Cache::has("node_ws_alive:{$moving}"));
+        $this->assertTrue(NodeRegistry::isOnline($kept));
+        $this->assertSame(['auth.success', 'sync.config', 'sync.users'], $single->sentEvents());
+        $this->assertSame(['auth.success', 'sync.config', 'sync.users'], $shared->sentEvents());
+        $this->assertSame($kept, $shared->sent[1]['data']['node_id']);
+
+        Server::whereKey($moving)->update(['machine_id' => $machine->id]);
+        $this->syncNodes($machine, [$kept, $moving]);
+        $this->assertTrue($single->closed);
+        ($this->callbacks->onClose)($single);
+        $this->drain();
+        $this->assertTrue(NodeRegistry::isOnline($kept));
+        $this->assertSame($shared, NodeRegistry::get($moving));
+        $this->assertSame($moving, end($shared->sent)['data']['node_id']);
+    }
+
+    public function test_live_removal_clears_only_the_detached_node_and_addition_syncs_once(): void
+    {
+        [$machine, [$removed, $kept]] = $this->makeMachineWithNodes(2);
+        $conn = new FakeNodeConnection();
+        $this->connect($conn, $machine);
+        app(DeviceStateService::class)->shouldReceive('clearNodesDevices')->twice()->with([$removed])->andReturn([]);
+        $this->syncNodes($machine, [$kept]);
+        $this->assertFalse(Cache::has("node_ws_alive:{$removed}"));
+        $this->assertTrue(Cache::has("node_ws_alive:{$kept}"));
+        $this->drain();
+        $this->assertSame(['auth.success', 'sync.config', 'sync.users'], $conn->sentEvents());
+        $this->assertSame($kept, $conn->sent[1]['data']['node_id']);
+        $this->syncNodes($machine, [$kept, $removed]);
+        $this->syncNodes($machine, [$kept, $removed]);
+        $this->assertTrue(Cache::has("node_ws_alive:{$removed}"));
+        $this->drain();
+        $this->assertCount(5, $conn->sent);
+        $this->assertSame($removed, $conn->sent[3]['data']['node_id']);
+    }
+
+    public function test_reassigning_an_offline_node_does_not_leave_it_online_when_cache_cleanup_fails(): void
+    {
+        [$machine, [$removed, $kept]] = $this->makeMachineWithNodes(2);
+        $conn = new FakeNodeConnection();
+        $this->connect($conn, $machine);
+        app(DeviceStateService::class)->shouldReceive('clearNodesDevices')->once()->with([$removed])
+            ->andThrow(new \RuntimeException('Simulated device cache failure'));
+        $this->syncNodes($machine, [$kept]);
+        $this->assertNull(NodeRegistry::get($removed));
+        $this->assertFalse(Cache::has("node_ws_alive:{$removed}"));
+        $this->assertTrue(NodeRegistry::isOnline($kept));
+        $this->assertTrue(NodeRegistry::sendMachine($machine->id, 'sync.nodes', ['nodes' => [['id' => $kept]]]));
+        $this->assertSame('sync.nodes', end($conn->sent)['event']);
+    }
+
     public function test_queued_sync_skips_nodes_disabled_before_the_timer_runs(): void
     {
         [$machine, $nodes] = $this->makeMachineWithNodes(2);
@@ -278,6 +374,12 @@ class NodeWorkerTest extends TestCase
         $this->assertTrue($conn->closed);
         $this->assertFalse($otherConn->closed);
         $this->assertSame(['auth.success', 'sync.config', 'sync.users'], $otherConn->sentEvents());
+    }
+
+    private function syncNodes(ServerMachine $machine, array $ids): void
+    {
+        $nodes = array_map(static fn (int $id) => ['id' => $id], $ids);
+        (new \ReflectionMethod(NodeWorker::class, 'syncMachineNodes'))->invoke($this->worker, $machine->id, $nodes);
     }
 
     private function drain(): void

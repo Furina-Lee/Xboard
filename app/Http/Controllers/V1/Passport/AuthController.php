@@ -98,11 +98,7 @@ class AuthController extends Controller
         if ($token = $request->input('token')) {
             $redirect = '/#/login?verify=' . $token . '&redirect=' . ($request->input('redirect', 'dashboard'));
 
-            return redirect()->to(
-                admin_setting('app_url')
-                ? admin_setting('app_url') . $redirect
-                : url($redirect)
-            );
+            return redirect()->to(url('/') . $redirect);
         }
 
         // 处理通过验证码登录

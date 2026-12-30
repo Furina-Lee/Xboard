@@ -49,12 +49,16 @@ class ServerTrendService
                 }
             });
 
+        $dayLabels = [];
+        for ($t = $day14; $t <= $today; $t = strtotime('+1 day', $t)) {
+            $dayLabels[$t] = date('Y-m-d', $t);
+        }
         $list = [];
         foreach (ServerMonitor::snapshot() as $item) {
             $s = $item['server'];
             $days = $traffic[$s->id] ?? [];
             $daily = [];
-            for ($t = $day14; $t <= $today; $t = strtotime('+1 day', $t)) {
+            foreach ($dayLabels as $t => $label) {
                 $daily[] = $days[$t] ?? 0;
             }
             $sum = fn (int $from) => array_sum(array_filter($days, fn ($k) => $k >= $from, ARRAY_FILTER_USE_KEY));
@@ -84,6 +88,9 @@ class ServerTrendService
                 'transfer_enable' => (int) $s->transfer_enable,
             ];
         }
-        return ['hour_start' => $hourStart, 'day_start' => $day14, 'nodes' => $list];
+        return [
+            'hour_start' => $hourStart, 'day_start' => $day14,
+            'day_labels' => array_values($dayLabels), 'nodes' => $list,
+        ];
     }
 }

@@ -3,15 +3,15 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Ban, CalendarPlus, Copy, Download, Gauge, Layers, ShieldCheck, Filter as FilterIcon, KeyRound, Mail, Pencil, Plus, Receipt, RotateCcw, Search, ShoppingCart, Trash2, UserRound, Users as UsersIcon, X, BarChart3 } from 'lucide-react';
 import { api, downloadBlob, type Paged } from '../../lib/api';
 import { useAsync, useDebounced, usePersistentState } from '../../lib/hooks';
-import { usePlans } from '../../lib/catalog';
+import { usePlanCatalog } from '../../lib/catalog';
 import type { User } from '../../lib/types';
 import { copyText, formatDate, formatRelative, formatYuan } from '../../lib/format';
 import { DataTable, Pagination, type Column, type SortState } from '../../components/DataTable';
-import { Avatar, Badge, Button, Card, Input, Menu, PageHeader, Select } from '../../components/ui';
+import { Avatar, Badge, Button, Card, Empty, Input, Menu, OptionStatus, PageHeader, Select } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
 import { ExpireCell, TrafficCell } from './cells';
 import { AdvancedFilterModal } from './AdvancedFilterModal';
-import { buildUserFilters, describeCondition, type AdvCondition, type QuickExpire, type QuickStatus } from './filters';
+import { buildUserFilters, describeCondition, readConditions, type QuickExpire, type QuickStatus } from './filters';
 import { UserDrawer, type DrawerTab } from './UserDrawer';
 import { GenerateUserModal } from './GenerateUserModal';
 import { SendMailModal } from './SendMailModal';
@@ -27,7 +27,8 @@ function isOnline(u: User): boolean {
 export default function UsersPage() {
   const fb = useFeedback();
   const navigate = useNavigate();
-  const plans = usePlans();
+  const planQuery = usePlanCatalog();
+  const { plans } = planQuery;
   const [sp, setSp] = useSearchParams();
   const [pageSize, setPageSize] = usePersistentState('XBOARD_NEXT_USERS_PAGESIZE', 20);
   const [sort, setSort] = useState<SortState | null>(null);
@@ -47,14 +48,12 @@ export default function UsersPage() {
   const plan = sp.get('plan') ?? '';
   const expire = (sp.get('expire') ?? '') as QuickExpire;
   const inviter = sp.get('inviter') ?? '';
-  const adv = useMemo<AdvCondition[]>(() => {
-    try {
-      return JSON.parse(sp.get('adv') ?? '[]');
-    } catch {
-      return [];
-    }
-  }, [sp]);
-  const page = Number(sp.get('page') ?? 1) || 1;
+  const conditions = useMemo(() => readConditions(sp.get('adv')), [sp]);
+  const valid = conditions !== null && ['', 'normal', 'banned'].includes(status) &&
+    ['', 'soon', 'expired', 'permanent'].includes(expire) && (!plan || plan === 'none' || /^\d+$/.test(plan));
+  const adv = useMemo(() => conditions ?? [], [conditions]);
+  const requestedPage = Number(sp.get('page'));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
 
   const setParam = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(sp);
@@ -69,19 +68,31 @@ export default function UsersPage() {
 
   // 输入框防抖后同步到地址栏
   useEffect(() => {
+    setSearch(qInput);
+    setSelected(new Set());
+  }, [qInput]);
+
+  useEffect(() => {
     if (q !== (sp.get('q') ?? '')) setParam({ q });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
 
   const filters = useMemo(() => buildUserFilters({ q: qInput, status, plan, expire, inviter, adv }), [qInput, status, plan, expire, inviter, adv]);
   const body = { pageSize, current: page, filter: filters, sort: sort ? [sort] : [] };
-  const { data, loading, reload } = useAsync(
-    (signal) => api.post<Paged<User>>('/user/fetch', body, { signal }),
-    [JSON.stringify(body)],
+  const { data, loading, error, reload } = useAsync(
+    (signal) => valid ? api.post<Paged<User>>('/user/fetch', body, { signal }) : Promise.resolve({ data: [], total: 0 }),
+    [valid, JSON.stringify(body)],
   );
+  const clearFilters = () => {
+    setSearch('');
+    setSelected(new Set());
+    setSp(new URLSearchParams(), { replace: true });
+  };
+  if (!valid) return <Card><Empty title="筛选条件无效" description="请清空筛选后重新选择条件。" action={<Button onClick={clearFilters}>清空筛选</Button>} /></Card>;
   const rows = data?.data ?? [];
   const total = data?.total ?? 0;
   const hasFilter = filters.length > 0;
+  const scopePending = loading || !!error || search !== qInput;
   const planName = (id: string) => plans.find((p) => String(p.id) === id)?.name ?? `#${id}`;
 
   // ---------- 行操作 ----------
@@ -135,7 +146,7 @@ export default function UsersPage() {
   const banMany = async (s: Scope) => {
     const ok = await fb.confirm({
       title: '批量封禁',
-      description: <>将封禁<b>{scopeText(s)}</b>，并让他们的登录全部失效。需要恢复时可用批量操作里的「解除封禁」。</>,
+      description: <>将封禁<b>{scopeText(s)}</b>中的普通用户，并让他们的登录全部失效。管理员和员工会被跳过。需要恢复时可用批量操作里的「解除封禁」。</>,
       confirmText: '确认封禁',
       danger: true,
       typeToConfirm: s === 'all' ? '封禁全部' : undefined,
@@ -208,7 +219,7 @@ export default function UsersPage() {
       hideOnMobile: true,
       render: (u) => (
         <div className="stack" style={{ gap: 2 }}>
-          <span>{u.online_count ?? 0} / {u.device_limit ?? '∞'}</span>
+          <span>{u.online_count ?? 0} / {Number(u.device_limit) > 0 ? u.device_limit : '∞'}</span>
           <span className="cell-sub">{u.t ? formatRelative(u.t) : '从未在线'}</span>
         </div>
       ),
@@ -268,6 +279,7 @@ export default function UsersPage() {
         actions={
           <>
             <Menu
+              disabled={scopePending}
               trigger={<span className="btn btn-secondary">批量操作</span>}
               items={[
                 ...(selectedIds.length ? bulkItems('selected').map((x) => ({ ...x, label: x.label ? `${x.label}：已选 ${selectedIds.length} 个` : '' })) : []),
@@ -295,10 +307,12 @@ export default function UsersPage() {
           <Select value={plan} onChange={(e) => setParam({ plan: e.target.value })} style={{ width: 150 }} aria-label="订阅">
             <option value="">全部订阅</option>
             <option value="none">无订阅</option>
+            {plan && plan !== 'none' && !plans.some(p => String(p.id) === plan) && <option value={plan}>套餐 #{plan}</option>}
             {plans.map((p) => (
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </Select>
+          {!!planQuery.error && <OptionStatus label="套餐" query={planQuery} />}
           <Select value={expire} onChange={(e) => setParam({ expire: e.target.value })} style={{ width: 140 }} aria-label="到期">
             <option value="">全部到期状态</option>
             <option value="soon">7 天内到期</option>
@@ -317,15 +331,15 @@ export default function UsersPage() {
                 <button aria-label="移除该条件" onClick={p.clear}><X size={12} /></button>
               </span>
             ))}
-            <button className="chip-btn" onClick={() => { setSearch(''); setSp(new URLSearchParams(), { replace: true }); }}>清空筛选</button>
+            <button className="chip-btn" onClick={clearFilters}>清空筛选</button>
           </div>
         )}
         {selectedIds.length > 0 && (
           <div className="bulk-bar">
             已选 {selectedIds.length} 个用户
-            <Button size="sm" variant="ghost" icon={<Mail size={14} />} onClick={() => setMailScope('selected')}>发邮件</Button>
-            <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={() => exportCsv('selected')}>导出</Button>
-            <Button size="sm" variant="danger-ghost" icon={<Ban size={14} />} onClick={() => banMany('selected')}>封禁</Button>
+            <Button size="sm" disabled={scopePending} variant="ghost" icon={<Mail size={14} />} onClick={() => setMailScope('selected')}>发邮件</Button>
+            <Button size="sm" disabled={scopePending} variant="ghost" icon={<Download size={14} />} onClick={() => exportCsv('selected')}>导出</Button>
+            <Button size="sm" disabled={scopePending} variant="danger-ghost" icon={<Ban size={14} />} onClick={() => banMany('selected')}>封禁</Button>
             <span className="grow" />
             <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>取消选择</Button>
           </div>
@@ -335,9 +349,12 @@ export default function UsersPage() {
           rows={rows}
           rowKey={(u) => u.id}
           loading={loading}
+          error={error}
+          onRetry={reload}
           sort={sort}
           onSortChange={(s) => { setSort(s); setParam({ page: null }); }}
           selectable
+          isRowSelectable={() => !scopePending}
           selected={selected}
           onSelectedChange={setSelected}
           onRowClick={(u) => setDrawer({ id: u.id, tab: 'overview' })}
@@ -365,9 +382,9 @@ export default function UsersPage() {
           onShowInvites={(id) => { setDrawer(null); setParam({ inviter: String(id), q: null, status: null, plan: null, expire: null, adv: null }); setSearch(''); }}
         />
       )}
-      {showAdv && <AdvancedFilterModal initial={adv} plans={plans} onClose={() => setShowAdv(false)} onApply={(c) => { setShowAdv(false); setParam({ adv: c.length ? JSON.stringify(c) : null }); }} />}
-      {showGen && <GenerateUserModal plans={plans} onClose={() => setShowGen(false)} onDone={() => { setShowGen(false); reload(); }} />}
-      {batch && <BatchUpdateModal action={batch.action} scopeText={scopeText(batch.scope)} body={scopeBody(batch.scope)} plans={plans} onClose={() => setBatch(null)} onDone={() => { setBatch(null); setSelected(new Set()); reload(); }} />}
+      {showAdv && <AdvancedFilterModal initial={adv} planQuery={planQuery} onClose={() => setShowAdv(false)} onApply={(c) => { setShowAdv(false); setParam({ adv: c.length ? JSON.stringify(c) : null }); }} />}
+      {showGen && <GenerateUserModal planQuery={planQuery} onClose={() => setShowGen(false)} onDone={() => { setShowGen(false); reload(); }} />}
+      {batch && <BatchUpdateModal action={batch.action} scopeText={scopeText(batch.scope)} body={scopeBody(batch.scope)} planQuery={planQuery} onClose={() => setBatch(null)} onDone={() => { setBatch(null); setSelected(new Set()); reload(); }} />}
       {mailScope && <SendMailModal scopeText={scopeText(mailScope)} body={scopeBody(mailScope)} onClose={() => setMailScope(null)} />}
       {assignFor !== null && <AssignOrderModal email={assignFor} onClose={() => setAssignFor(null)} onDone={() => setAssignFor(null)} />}
     </>

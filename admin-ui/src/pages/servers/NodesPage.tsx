@@ -6,12 +6,12 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import { formatBytes, percent } from '../../lib/format';
-import { useGroups } from '../../lib/catalog';
+import { formatBytes, percent, trafficUsed } from '../../lib/format';
+import { useGroupCatalog, type OptionQuery } from '../../lib/catalog';
 import { NODE_TYPES, type Machine, type ServerNode } from '../../lib/types';
 import { NodeForm } from './nodeForm/NodeForm';
 import { DataTable, type Column } from '../../components/DataTable';
-import { Badge, Button, Card, Empty, Field, Input, Menu, PageHeader, Progress, Segmented, Select, Switch, type Tone } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, Menu, OptionStatus, PageHeader, Progress, Segmented, Select, Switch, type Tone } from '../../components/ui';
 import { Modal, useFeedback } from '../../components/feedback';
 
 const STATUS: Record<0 | 1 | 2, { label: string; tone: Tone; desc: string }> = {
@@ -35,15 +35,18 @@ function TypeTag({ type }: { type: string }) {
   );
 }
 
-function BindMachineModal({ ids, machines, onClose, onDone }: { ids: number[]; machines: Machine[]; onClose: () => void; onDone: () => void }) {
+function BindMachineModal({ ids, machines, onClose, onDone }: { ids: number[]; machines: OptionQuery<Machine>; onClose: () => void; onDone: () => void }) {
   const fb = useFeedback();
   const [machineId, setMachineId] = useState('');
   const [busy, setBusy] = useState(false);
+  const unbind = machineId === 'none';
+  const canSave = !machines.loading && !machines.error && (unbind || machines.data?.some((m) => String(m.id) === machineId));
   const submit = async () => {
+    if (!canSave || busy) return;
     setBusy(true);
     try {
-      await api.post('/server/manage/batchUpdate', { ids, machine_id: machineId ? Number(machineId) : null });
-      fb.success(machineId ? '已绑定' : '已解除绑定');
+      await api.post('/server/manage/batchUpdate', { ids, machine_id: unbind ? null : Number(machineId) });
+      fb.success(unbind ? '已解除绑定' : '已绑定');
       onDone();
     } catch (e) {
       fb.error(e);
@@ -52,13 +55,15 @@ function BindMachineModal({ ids, machines, onClose, onDone }: { ids: number[]; m
     }
   };
   return (
-    <Modal open title="绑定到服务器" subtitle={`已选 ${ids.length} 个节点`} onClose={onClose} width={440}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>确定</Button></>}
+    <Modal submitting={busy} open title="绑定到服务器" subtitle={`已选 ${ids.length} 个节点`} onClose={onClose} width={440}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant={unbind ? 'danger' : 'primary'} disabled={!canSave} loading={busy} onClick={submit}>{unbind ? '解除绑定' : '确定'}</Button></>}
     >
+      <OptionStatus label="服务器" query={machines} />
       <Field label="服务器" hint="绑定后由该服务器上的节点程序统一管理这些节点">
-        <Select value={machineId} onChange={(e) => setMachineId(e.target.value)}>
-          <option value="">不绑定（单独对接）</option>
-          {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        <Select value={machineId} disabled={busy || machines.loading || !!machines.error} onChange={(e) => setMachineId(e.target.value)}>
+          <option value="">请选择服务器或解除绑定</option>
+          {(machines.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          <option value="none">解除绑定（单独对接）</option>
         </Select>
       </Field>
     </Modal>
@@ -90,7 +95,7 @@ function SortPanel({ nodes, onClose, onSaved }: { nodes: ServerNode[]; onClose: 
     }
   };
   return (
-    <Card title="调整节点顺序" extra={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={save}>保存排序</Button></>} padded={false}>
+    <Card title="调整节点顺序" extra={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={save}>保存排序</Button></>} padded={false}>
       <ol className="sort-list">
         {list.map((n, i) => (
           <li key={n.id}>
@@ -98,8 +103,8 @@ function SortPanel({ nodes, onClose, onSaved }: { nodes: ServerNode[]; onClose: 
             <TypeTag type={n.type} />
             <span className="cell-main">{n.name}</span>
             <span className="toolbar-spacer" />
-            <Button size="sm" variant="ghost" icon={<ArrowUp size={14} />} disabled={i === 0} onClick={() => move(i, -1)} aria-label="上移" />
-            <Button size="sm" variant="ghost" icon={<ArrowDown size={14} />} disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label="下移" />
+            <Button size="sm" variant="ghost" icon={<ArrowUp size={14} />} disabled={busy || i === 0} onClick={() => move(i, -1)} aria-label="上移" />
+            <Button size="sm" variant="ghost" icon={<ArrowDown size={14} />} disabled={busy || i === list.length - 1} onClick={() => move(i, 1)} aria-label="下移" />
           </li>
         ))}
       </ol>
@@ -109,8 +114,9 @@ function SortPanel({ nodes, onClose, onSaved }: { nodes: ServerNode[]; onClose: 
 
 export default function NodesPage() {
   const fb = useFeedback();
-  const groups = useGroups();
-  const { data, loading, reload, setData } = useAsync((signal) => api.get<{ data: ServerNode[] }>('/server/manage/getNodes', { signal }).then((r) => r.data), []);
+  const groupQuery = useGroupCatalog();
+  const groups = groupQuery.groups;
+  const { data, loading, error: listError, reload, setData } = useAsync((signal) => api.get<{ data: ServerNode[] }>('/server/manage/getNodes', { signal }).then((r) => r.data), []);
   const machines = useAsync((signal) => api.get<{ data: Machine[] }>('/server/machine/fetch', { signal }).then((r) => r.data), []);
   const [sp] = useSearchParams();
   const [q, setQ] = useState(() => sp.get('q') ?? '');
@@ -119,6 +125,8 @@ export default function NodesPage() {
   const [status, setStatus] = useState<'all' | '2' | '1' | '0'>('all');
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [sorting, setSorting] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const locked = mutating || loading || !!listError || sorting;
   const [binding, setBinding] = useState<number[] | null>(null);
   const [editing, setEditing] = useState<ServerNode | 'new' | null>(null);
 
@@ -145,16 +153,22 @@ export default function NodesPage() {
   const patch = (id: number, p: Partial<ServerNode>) => setData((d) => d?.map((n) => (n.id === id ? { ...n, ...p } : n)) ?? d);
 
   const toggle = async (n: ServerNode, field: 'show' | 'enabled', v: boolean) => {
+    if (locked) return;
+    setMutating(true);
     patch(n.id, { [field]: field === 'show' ? Number(v) : v });
     try {
       await api.post('/server/manage/update', { id: n.id, [field]: field === 'show' ? (v ? 1 : 0) : v });
     } catch (e) {
       patch(n.id, { [field]: n[field] });
       fb.error(e);
+    } finally {
+      setMutating(false);
     }
   };
 
   const run = async (path: string, body: unknown, ok: string) => {
+    if (locked) return;
+    setMutating(true);
     try {
       await api.post(path, body);
       fb.success(ok);
@@ -162,6 +176,8 @@ export default function NodesPage() {
       reload();
     } catch (e) {
       fb.error(e);
+    } finally {
+      setMutating(false);
     }
   };
 
@@ -219,12 +235,12 @@ export default function NodesPage() {
       width: 170,
       hideOnMobile: true,
       render: (n) => {
-        const used = (n.u ?? 0) + (n.d ?? 0);
-        if (!n.transfer_enable) return <span className="num">{formatBytes(used)}</span>;
+        const used = trafficUsed(n);
+        if (!Number(n.transfer_enable)) return <span className="num">{formatBytes(used)}</span>;
         return (
           <div className="stack" style={{ gap: 4 }}>
             <span className="num small nowrap">{formatBytes(used, 1)} / {formatBytes(n.transfer_enable, 0)}</span>
-            <Progress value={percent(used, n.transfer_enable)} />
+            <Progress value={percent(used, Number(n.transfer_enable))} />
           </div>
         );
       },
@@ -241,21 +257,21 @@ export default function NodesPage() {
     {
       key: 'show',
       title: '显示',
-      render: (n) => <span onClick={(e) => e.stopPropagation()}><Switch checked={Boolean(Number(n.show))} onChange={(v) => toggle(n, 'show', v)} label={<span className="sr-only">{`${n.name} 显示`}</span>} /></span>,
+      render: (n) => <span onClick={(e) => e.stopPropagation()}><Switch disabled={locked} checked={Boolean(Number(n.show))} onChange={(v) => toggle(n, 'show', v)} label={<span className="sr-only">{`${n.name} 显示`}</span>} /></span>,
     },
     {
       key: 'enabled',
       title: '启用',
-      render: (n) => <span onClick={(e) => e.stopPropagation()}><Switch checked={Boolean(n.enabled)} onChange={(v) => toggle(n, 'enabled', v)} label={<span className="sr-only">{`${n.name} 启用`}</span>} /></span>,
+      render: (n) => <span onClick={(e) => e.stopPropagation()}><Switch disabled={locked} checked={Boolean(n.enabled)} onChange={(v) => toggle(n, 'enabled', v)} label={<span className="sr-only">{`${n.name} 启用`}</span>} /></span>,
     },
     {
       key: 'actions',
       title: '',
       sticky: true,
       render: (n) => (
-        <Menu items={[
+        <Menu disabled={locked} items={[
           { label: '编辑', icon: <Pencil size={15} />, onClick: () => setEditing(n) },
-          { label: '复制节点', icon: <Copy size={15} />, onClick: () => run('/server/manage/copy', { id: n.id }, '已复制，副本默认隐藏') },
+          { label: '复制节点', icon: <Copy size={15} />, onClick: () => run('/server/manage/copy', { id: n.id }, '副本已隐藏并停用，请检查端口后再启用') },
           { label: '绑定到服务器', icon: <Server size={15} />, onClick: () => setBinding([n.id]) },
           { label: '重置流量', icon: <RotateCcw size={15} />, onClick: () => confirmRun(`重置「${n.name}」的流量？`, '节点的上下行统计清零，不影响用户流量。', '/server/manage/resetTraffic', { id: n.id }, '流量已重置', '重置') },
           { divider: true, label: '' },
@@ -271,9 +287,9 @@ export default function NodesPage() {
         title="节点管理"
         description="查看节点状态、控制显示与启用，批量操作。点一行可编辑。"
         actions={<>
-          <Button icon={<RefreshCw size={16} />} onClick={reload}>刷新</Button>
-          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={!nodes.length || sorting}>调整顺序</Button>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加节点</Button>
+          <Button icon={<RefreshCw size={16} />} disabled={loading || mutating || sorting} onClick={reload}>刷新</Button>
+          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={!nodes.length || locked}>调整顺序</Button>
+          <Button variant="primary" icon={<Plus size={16} />} disabled={sorting || mutating} onClick={() => setEditing('new')}>添加节点</Button>
         </>}
       />
       <div className="kpi-strip">
@@ -298,7 +314,8 @@ export default function NodesPage() {
               <option value="">全部协议</option>
               {usedTypes.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
             </Select>
-            <Select value={group} onChange={(e) => setGroup(e.target.value)} aria-label="权限组" style={{ width: 150 }}>
+            <OptionStatus label="权限组" query={groupQuery} />
+            <Select value={group} disabled={groupQuery.loading || !!groupQuery.error} onChange={(e) => setGroup(e.target.value)} aria-label="权限组" style={{ width: 150 }}>
               <option value="">全部权限组</option>
               {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
             </Select>
@@ -311,13 +328,13 @@ export default function NodesPage() {
           {ids.length > 0 && (
             <div className="bulk-bar">
               <span>已选 <b>{ids.length}</b> 个节点</span>
-              <Button size="sm" icon={<Eye size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, show: 1 }, '已设为显示')}>显示</Button>
-              <Button size="sm" icon={<EyeOff size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, show: 0 }, '已设为隐藏')}>隐藏</Button>
-              <Button size="sm" icon={<Power size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, enabled: true }, '已启用')}>启用</Button>
-              <Button size="sm" icon={<PowerOff size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, enabled: false }, '已停用')}>停用</Button>
-              <Button size="sm" icon={<Server size={14} />} onClick={() => setBinding(ids)}>绑定服务器</Button>
-              <Button size="sm" icon={<RotateCcw size={14} />} onClick={() => confirmRun(`重置 ${ids.length} 个节点的流量？`, '这些节点的上下行统计清零，不影响用户流量。', '/server/manage/batchResetTraffic', { ids }, '流量已重置', '重置')}>重置流量</Button>
-              <Button size="sm" variant="danger-ghost" icon={<Trash2 size={14} />} onClick={() => confirmRun(`删除 ${ids.length} 个节点？`, '删除后无法恢复。', '/server/manage/batchDelete', { ids }, '已删除', '删除')}>删除</Button>
+              <Button size="sm" disabled={locked} icon={<Eye size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, show: 1 }, '已设为显示')}>显示</Button>
+              <Button size="sm" disabled={locked} icon={<EyeOff size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, show: 0 }, '已设为隐藏')}>隐藏</Button>
+              <Button size="sm" disabled={locked} icon={<Power size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, enabled: true }, '已启用')}>启用</Button>
+              <Button size="sm" disabled={locked} icon={<PowerOff size={14} />} onClick={() => run('/server/manage/batchUpdate', { ids, enabled: false }, '已停用')}>停用</Button>
+              <Button size="sm" disabled={locked} icon={<Server size={14} />} onClick={() => setBinding(ids)}>绑定服务器</Button>
+              <Button size="sm" disabled={locked} icon={<RotateCcw size={14} />} onClick={() => confirmRun(`重置 ${ids.length} 个节点的流量？`, '这些节点的上下行统计清零，不影响用户流量。', '/server/manage/batchResetTraffic', { ids }, '流量已重置', '重置')}>重置流量</Button>
+              <Button size="sm" disabled={locked} variant="danger-ghost" icon={<Trash2 size={14} />} onClick={() => confirmRun(`删除 ${ids.length} 个节点？`, '删除后无法恢复。', '/server/manage/batchDelete', { ids }, '已删除', '删除')}>删除</Button>
               <span className="toolbar-spacer" />
               <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>取消选择</Button>
             </div>
@@ -327,10 +344,12 @@ export default function NodesPage() {
             rows={rows}
             rowKey={(n) => n.id}
             loading={loading}
+            error={listError}
+            onRetry={reload}
             selectable
             selected={selected}
             onSelectedChange={setSelected}
-            onRowClick={setEditing}
+            onRowClick={locked ? undefined : setEditing}
             rowClassName={(n) => (!n.enabled ? 'is-muted' : undefined)}
             empty={<Empty title={filtered ? '没有符合条件的节点' : '还没有节点'} description={filtered ? undefined : '点右上角「添加节点」开始'} icon={<Network size={22} />} />}
           />
@@ -340,13 +359,14 @@ export default function NodesPage() {
         <NodeForm
           node={editing === 'new' ? null : editing}
           nodes={nodes}
-          machines={machines.data ?? []}
+          machines={machines}
+          groupQuery={groupQuery}
           onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); reload(); }}
         />
       )}
       {binding && (
-        <BindMachineModal ids={binding} machines={machines.data ?? []} onClose={() => setBinding(null)} onDone={() => { setBinding(null); setSelected(new Set()); reload(); }} />
+        <BindMachineModal ids={binding} machines={machines} onClose={() => setBinding(null)} onDone={() => { setBinding(null); setSelected(new Set()); reload(); }} />
       )}
     </>
   );

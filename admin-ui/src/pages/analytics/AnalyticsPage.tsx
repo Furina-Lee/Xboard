@@ -1,11 +1,11 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BarChart3, CalendarClock, Download, FileSpreadsheet, Filter, Gift as GiftIcon, CircleDollarSign, Coins, Mail, Percent, Repeat, RefreshCw, UserCheck, UserMinus, Users } from 'lucide-react';
 import { api, downloadBlob } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { formatCents, formatDate, formatRelative } from '../../lib/format';
 import { periodLabel } from '../../lib/types';
-import { Badge, Button, Card, Empty, PageHeader, Segmented, Spinner } from '../../components/ui';
+import { Badge, Button, Card, Empty, LoadFailure, PageHeader, Segmented, Spinner } from '../../components/ui';
 import { DataTable, Pagination, type Column } from '../../components/DataTable';
 import { StackedBars } from '../../components/StackedBars';
 import { useFeedback } from '../../components/feedback';
@@ -178,13 +178,13 @@ function CohortTable({ rows }: { rows: Retention['cohorts'] }) {
 
 const pct = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : null);
 
-function FunnelCard({ params }: { params: { start_date: string; end_date: string } }) {
+function FunnelCard({ params, refresh }: { refresh: number; params: { start_date: string; end_date: string } }) {
   const [group, setGroup] = useState<'all' | 'invite' | 'organic'>('all');
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.get<{ data: Funnel }>('/analytics/funnel', { params, signal }),
-    [params.start_date, params.end_date],
+    [params.start_date, params.end_date, refresh],
   );
-  const f = data?.data;
+  const f = loading || error ? null : data?.data;
   const g = f?.groups[group];
   const steps = g ? [
     { label: '注册', value: g.registered, sub: '这段时间新注册' },
@@ -200,7 +200,7 @@ function FunnelCard({ params }: { params: { start_date: string; end_date: string
       title={<span className="row"><Filter size={17} />注册转化漏斗</span>}
       extra={<Segmented size="sm" value={group} onChange={setGroup} options={[{ value: 'all', label: '全部' }, { value: 'invite', label: '邀请' }, { value: 'organic', label: '自然' }]} />}
     >
-      {!f || !g ? (loading ? <Spinner /> : <Empty title="漏斗数据加载失败" />) : !g.registered ? (
+      {!f || !g ? (loading ? <Spinner /> : <LoadFailure title="漏斗数据加载失败" error={error} onRetry={reload} />) : !g.registered ? (
         <Empty title="这段时间没有新注册用户" icon={<Users size={22} />} />
       ) : (
         <div className="funnel-wrap">
@@ -266,12 +266,12 @@ const MONTH_COLS: Array<{ key: keyof MonthRow; title: string; money?: boolean; s
   { key: 'net', title: '扣佣后收入', money: true, strong: true, hint: '收入 − 已发放佣金' },
 ];
 
-function MonthlyCard() {
+function MonthlyCard({ refresh }: { refresh: number }) {
   const fb = useFeedback();
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
-  const { data, loading } = useAsync((signal) => api.get<{ data: MonthRow[] }>('/analytics/monthly', { params: { year }, signal }).then((r) => r.data), [year]);
-  const rows = data ?? [];
+  const { data, loading, error, reload } = useAsync((signal) => api.get<{ data: MonthRow[] }>('/analytics/monthly', { params: { year }, signal }).then((r) => r.data), [year, refresh]);
+  const rows = loading || error ? [] : data ?? [];
   const total = MONTH_COLS.reduce((acc, c) => ({ ...acc, [c.key]: rows.reduce((a, r) => a + (r[c.key] as number), 0) }), {} as Record<string, number>);
 
   const exportCsv = () => {
@@ -299,7 +299,7 @@ function MonthlyCard() {
       }
       padded={false}
     >
-      {!data ? (loading ? <Spinner /> : <Empty title="报表加载失败" />) : (
+      {loading ? <Spinner /> : error || !data ? <LoadFailure title="报表加载失败" error={error} onRetry={reload} /> : (
         <div className="monthly-wrap">
           <table className="monthly">
             <thead>
@@ -337,7 +337,7 @@ function shortYuanExact(cents: number) {
 const RECALL_SUBJECT = '{{app.name}}：好久不见，您的订阅已到期';
 const RECALL_CONTENT = '您好，您在 {{app.name}} 的订阅（{{user.plan_name}}）已于 {{user.expired_at}} 到期。\n\n现在续费即可立即恢复使用，节点和订阅地址都不用重新设置：{{app.url}}\n\n如果遇到了什么问题，欢迎回复这封邮件或提交工单告诉我们。';
 
-function ChurnCard() {
+function ChurnCard({ refresh }: { refresh: number }) {
   const fb = useFeedback();
   const navigate = useNavigate();
   const [days, setDays] = useState(30);
@@ -345,12 +345,12 @@ function ChurnCard() {
   const [pageSize, setPageSize] = useState(10);
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
   const [mail, setMail] = useState<{ ids: number[]; text: string } | null>(null);
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.get<{ data: { data: ChurnRow[]; total: number } }>('/analytics/churn', { params: { days, current: page, pageSize }, signal }).then((r) => r.data),
-    [days, page, pageSize],
+    [days, page, pageSize, refresh],
   );
-  const rows = data?.data ?? [];
-  const total = data?.total ?? 0;
+  const rows = error || loading ? [] : data?.data ?? [];
+  const total = error || loading ? 0 : data?.total ?? 0;
 
   const mailAll = async () => {
     try {
@@ -379,12 +379,12 @@ function ChurnCard() {
 
   return (
     <Card
-      title={<span className="row"><UserMinus size={17} />到期未续<span className="card-sub">共 {total} 人 · 按累计消费排序</span></span>}
+      title={<span className="row"><UserMinus size={17} />到期未续{!loading && !error && <span className="card-sub">共 {total} 人 · 按累计消费排序</span>}</span>}
       extra={
         <div className="row">
           <Segmented size="sm" value={days} onChange={(v) => { setDays(v); setPage(1); setSelected(new Set()); }} options={[{ value: 7, label: '7天' }, { value: 30, label: '30天' }, { value: 90, label: '90天' }]} />
           {selected.size > 0
-            ? <Button size="sm" variant="primary" icon={<Mail size={14} />} onClick={() => setMail({ ids: [...selected].map(Number), text: `已选的 ${selected.size} 人` })}>给已选的发召回邮件</Button>
+            ? <Button size="sm" variant="primary" icon={<Mail size={14} />} disabled={!total} onClick={() => setMail({ ids: [...selected].map(Number), text: `已选的 ${selected.size} 人` })}>给已选的发召回邮件</Button>
             : <Button size="sm" variant="primary" icon={<Mail size={14} />} disabled={!total} onClick={mailAll}>给全部发召回邮件</Button>}
         </div>
       }
@@ -395,6 +395,8 @@ function ChurnCard() {
         rows={rows}
         rowKey={(r) => r.id}
         loading={loading}
+        error={error}
+        onRetry={reload}
         selectable
         selected={selected}
         onSelectedChange={setSelected}
@@ -417,13 +419,18 @@ function ChurnCard() {
 
 export default function AnalyticsPage() {
   const [range, setRange] = useState<RangeKey>('30');
-  const params = useMemo(() => rangeOf(range), [range]);
-  const { data, loading, reload } = useAsync(
+  const [refresh, setRefresh] = useState(0);
+  const params = rangeOf(range);
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.get<{ data: Overview }>('/analytics/overview', { params, signal }),
-    [params.start_date, params.end_date],
+    [params.start_date, params.end_date, refresh],
   );
-  const { data: ret } = useAsync((signal) => api.get<{ data: Retention }>('/analytics/retention', { signal }), []);
-  const o = data?.data;
+  const retention = useAsync((signal) => api.get<{ data: Retention }>('/analytics/retention', { signal }), [refresh]);
+  const ret = retention.loading || retention.error ? null : retention.data?.data;
+  const fallback = retention.loading ? <Spinner /> : (
+    <LoadFailure title="到期与留存数据加载失败" error={retention.error} onRetry={retention.reload} />
+  );
+  const o = loading || error ? null : data?.data;
   const c = o?.current;
   const p = o?.previous;
 
@@ -439,12 +446,12 @@ export default function AnalyticsPage() {
         actions={
           <>
             <Segmented value={range} onChange={setRange} options={RANGES} />
-            <Button className="analytics-refresh" icon={<RefreshCw size={15} />} onClick={reload} loading={loading} aria-label="刷新" />
+            <Button className="analytics-refresh" icon={<RefreshCw size={15} />} onClick={() => setRefresh((n) => n + 1)} loading={loading || retention.loading} aria-label="刷新" />
           </>
         }
       />
       {!c || !p ? (
-        loading ? <Spinner /> : <Empty title="统计数据加载失败" action={<Button onClick={reload}>重试</Button>} />
+        loading ? <Spinner /> : <LoadFailure title="统计数据加载失败" error={error} onRetry={reload} />
       ) : (
         <>
           <div className="kpi-grid kpi-grid-5">
@@ -491,20 +498,20 @@ export default function AnalyticsPage() {
         </>
       )}
 
-      <FunnelCard params={params} />
+      <FunnelCard params={params} refresh={refresh} />
 
       <div className="analytics-grid">
         <Card title={<span className="row"><CalendarClock size={17} />未来 30 天到期</span>}>
-          {ret ? <ExpiryCalendar data={ret.data.calendar} /> : <Spinner />}
+          {ret ? <ExpiryCalendar data={ret.calendar} /> : fallback}
         </Card>
         <Card title={<span className="row"><Repeat size={17} />续费留存</span>} extra={<span className="card-sub" title="按首单月份分组，首单满 k 个月时订阅仍在有效期内的比例；还没满 k 个月的用户不计入">首单满 k 个月仍在有效期</span>}>
-          {ret ? (ret.data.cohorts.some((r) => r.users) ? <CohortTable rows={ret.data.cohorts} /> : <Empty title="近半年还没有首次付费的用户" />) : <Spinner />}
+          {ret ? (ret.cohorts.some((r) => r.users) ? <CohortTable rows={ret.cohorts} /> : <Empty title="近 8 个月还没有首次付费的用户" />) : fallback}
         </Card>
       </div>
 
-      <ChurnCard />
+      <ChurnCard refresh={refresh} />
 
-      <MonthlyCard />
+      <MonthlyCard refresh={refresh} />
     </>
   );
 }

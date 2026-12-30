@@ -5,8 +5,18 @@
 
 const GB = 1024 ** 3;
 
+// 先检查用户输入的精度，避免转成分时把超出两位的小数直接舍入。
+export function validPrice(value: string, max = 21474836.47): boolean {
+  return /^(?:\d+|\d*\.\d{1,2})$/.test(value.trim()) && Number(value) <= max;
+}
+
+// Some APIs serialize SQL BIGINT columns as decimal strings.
+export function trafficUsed({ u, d }: { u?: number | string | null; d?: number | string | null }): number {
+  return Number(u ?? 0) + Number(d ?? 0);
+}
+
 export function formatBytes(bytes: number | null | undefined, digits = 2): string {
-  if (bytes == null || isNaN(Number(bytes))) return '-';
+  if (bytes == null || !Number.isFinite(Number(bytes))) return '-';
   const n = Number(bytes);
   if (n === 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -36,6 +46,7 @@ function pad(n: number): string {
 export function formatDate(ts: number | null | undefined, withTime = true): string {
   if (!ts) return '-';
   const d = new Date(Number(ts) * 1000);
+  if (!Number.isFinite(d.getTime())) return '-';
   const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   return withTime ? `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}` : date;
 }
@@ -43,6 +54,7 @@ export function formatDate(ts: number | null | undefined, withTime = true): stri
 export function formatRelative(ts: number | null | undefined): string {
   if (!ts) return '从未';
   const diff = Math.floor(Date.now() / 1000) - Number(ts);
+  if (!Number.isFinite(diff)) return '-';
   if (diff < 0) return formatDate(ts);
   if (diff < 60) return '刚刚';
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
@@ -72,6 +84,7 @@ export function daysUntil(ts: number | null | undefined): number | null {
 export function tsToLocalInput(ts: number | null | undefined): string {
   if (!ts) return '';
   const d = new Date(Number(ts) * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
@@ -82,7 +95,7 @@ export function localInputToTs(v: string): number | null {
 }
 
 export function percent(part: number, total: number): number {
-  if (!total) return 0;
+  if (!Number.isFinite(Number(total)) || Number(total) <= 0 || !Number.isFinite(Number(part))) return 0;
   return Math.min(100, Math.max(0, (part / total) * 100));
 }
 

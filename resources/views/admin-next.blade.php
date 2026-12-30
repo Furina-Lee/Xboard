@@ -25,7 +25,7 @@
   @endphp
   @if(!empty($entry['file']))
     @foreach(($entry['css'] ?? []) as $css)
-      <link rel="stylesheet" href="/assets/admin-next/{{ $css }}" />
+      <link rel="stylesheet" fetchpriority="high" data-href="/assets/admin-next/{{ $css }}" />
     @endforeach
     {{-- Vite filenames are content-hashed. Do not add a query string here because dynamic chunks import the entry module by its exact filename. --}}
     <script type="module" src="/assets/admin-next/{{ $entry['file'] }}"></script>

@@ -6,6 +6,7 @@ use App\Models\Plan;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Validation\Rule;
 
 class PlanSave extends FormRequest
 {
@@ -26,14 +27,14 @@ class PlanSave extends FormRequest
             'id' => 'nullable|integer',
             'name' => 'required|string|max:255',
             'content' => 'nullable|string',
-            'reset_traffic_method' => 'integer|nullable',
-            'transfer_enable' => 'integer|required|min:1',
+            'reset_traffic_method' => ['nullable', 'integer', Rule::in(array_keys(Plan::getResetTrafficMethods()))],
+            'transfer_enable' => 'integer|required|min:1|max:2147483647',
             'prices' => 'nullable|array',
-            'prices.*' => 'nullable|numeric|min:0',
+            'prices.*' => 'bail|nullable|numeric|min:0|max:21474836.47|decimal:0,2',
             'group_id' => 'integer|nullable',
-            'speed_limit' => 'integer|nullable|min:0',
-            'device_limit' => 'integer|nullable|min:0',
-            'capacity_limit' => 'integer|nullable|min:0',
+            'speed_limit' => 'integer|nullable|min:0|max:2147483647',
+            'device_limit' => 'integer|nullable|min:0|max:2147483647',
+            'capacity_limit' => 'integer|nullable|min:0|max:2147483647',
             'tags' => 'array|nullable',
         ];
     }
@@ -55,65 +56,30 @@ class PlanSave extends FormRequest
     {
         $prices = $this->input('prices', []);
         
-        if (empty($prices)) {
+        if (!is_array($prices) || $prices === []) {
             return;
         }
 
-        // 获取所有有效的周期
+        // 价格本身由 prices.* 校验，这里只校验动态键名。
         $validPeriods = array_keys(Plan::getAvailablePeriods());
-        
-        foreach ($prices as $period => $price) {
-            // 验证周期是否有效
-            if (!in_array($period, $validPeriods)) {
-                $validator->errors()->add(
-                    "prices.{$period}", 
-                    "不支持的订阅周期: {$period}"
-                );
-                continue;
-            }
-
-            // 价格可以为 null、空字符串或大于 0 的数字
-            if ($price !== null && $price !== '') {
-                // 转换为数字进行验证
-                $numericPrice = is_numeric($price) ? (float) $price : null;
-                
-                if ($numericPrice === null) {
-                    $validator->errors()->add(
-                        "prices.{$period}", 
-                        "价格必须是数字格式"
-                    );
-                } elseif ($numericPrice < 0) {
-                    $validator->errors()->add(
-                        "prices.{$period}", 
-                        "价格必须大于等于 0（如不需要此周期请留空）"
-                    );
-                }
+        foreach (array_keys($prices) as $period) {
+            if (!in_array($period, $validPeriods, true)) {
+                $validator->errors()->add("prices.{$period}", "不支持的订阅周期: {$period}");
             }
         }
     }
 
-    /**
-     * 处理验证后的数据
-     */
-    protected function passedValidation(): void
+    /** 不传价格时保留原值，留空停售，明确的 0 元仍然有效。 */
+    public function planAttributes(): array
     {
-        // 清理和格式化价格数据
-        $prices = $this->input('prices', []);
-        $cleanedPrices = [];
-
-        foreach ($prices as $period => $price) {
-            // 只保留有效的正数价格
-            if ($price !== null && $price !== '' && is_numeric($price)) {
-                $numericPrice = (float) $price;
-                if ($numericPrice > 0) {
-                    // 转换为浮点数并保留两位小数
-                    $cleanedPrices[$period] = round($numericPrice, 2);
-                }
-            }
+        $values = $this->validated();
+        if (array_key_exists('prices', $values)) {
+            $values['prices'] = array_map(
+                static fn ($price) => (float) $price,
+                array_filter($values['prices'] ?? [], static fn ($price) => $price !== null && $price !== '')
+            );
         }
-
-        // 更新请求中的价格数据
-        $this->merge(['prices' => $cleanedPrices]);
+        return $values;
     }
 
     /**
@@ -127,9 +93,12 @@ class PlanSave extends FormRequest
             'transfer_enable.required' => '流量配额不能为空',
             'transfer_enable.integer' => '流量配额必须是整数',
             'transfer_enable.min' => '流量配额必须大于 0',
+            'reset_traffic_method.in' => '请选择有效的流量重置方式',
             'prices.array' => '价格配置格式错误',
             'prices.*.numeric' => '价格必须是数字',
             'prices.*.min' => '价格不能为负数',
+            'prices.*.max' => '价格不能超过 21474836.47 元',
+            'prices.*.decimal' => '套餐价格最多保留两位小数',
             'group_id.integer' => '权限组ID必须是整数',
             'speed_limit.integer' => '速度限制必须是整数',
             'speed_limit.min' => '速度限制不能为负数',

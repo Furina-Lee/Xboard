@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api } from '../../../lib/api';
-import { usePlans } from '../../../lib/catalog';
+import { usePlanCatalog } from '../../../lib/catalog';
 import { localInputToTs, tsToLocalInput } from '../../../lib/format';
 import { GIFT_CARD_TYPES, type GiftCardTemplate } from '../../../lib/types';
-import { Button, CheckItem, Field, Input, Segmented, Select, Switch, Textarea } from '../../../components/ui';
+import { Button, CheckItem, Field, Input, OptionStatus, Segmented, Select, Switch, Textarea } from '../../../components/ui';
 import { Drawer, useFeedback } from '../../../components/feedback';
 
 type Obj = Record<string, unknown>;
@@ -13,10 +13,14 @@ const GB = 1024 ** 3;
 /** 后端把空对象存成 []，读出来统一当对象处理 */
 const asObj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Obj) } : {});
 const str = (v: unknown) => (v == null || v === '' ? '' : String(v));
-const yuan = (cents: unknown) => (typeof cents === 'number' ? String(cents / 100) : '');
-const gb = (bytes: unknown) => (typeof bytes === 'number' ? String(Math.round((bytes / GB) * 1000) / 1000) : '');
+const amount = (v: unknown, scale: number) => (str(v) && Number.isFinite(Number(v)) ? String(Number(v) / scale) : '');
+const yuan = (cents: unknown) => amount(cents, 100);
+const gb = (bytes: unknown) => amount(bytes, GB);
+const positiveInt = (v: string) => Number.isSafeInteger(Number(v)) && Number(v) > 0;
+const quantityKeys = ['balance', 'transfer_enable', 'expire_days', 'device_limit'];
+const hasReward = (o: Obj) => quantityKeys.some((key) => Number(o[key]) > 0);
 
-interface RandomItem { weight: string; balance: string; transfer_enable: string; expire_days: string; device_limit: string }
+interface RandomItem { original?: Obj; weight: string; balance: string; transfer_enable: string; expire_days: string; device_limit: string }
 
 /** 把表单里的字符串写回对象：空则删掉该键，否则按换算函数写入 */
 function put(o: Obj, key: string, v: string, conv: (n: number) => number = (n) => n) {
@@ -26,7 +30,8 @@ function put(o: Obj, key: string, v: string, conv: (n: number) => number = (n) =
 
 export function TemplateForm({ template, onClose, onSaved }: { template: GiftCardTemplate | null; onClose: () => void; onSaved: () => void }) {
   const fb = useFeedback();
-  const plans = usePlans();
+  const planQuery = usePlanCatalog();
+  const { plans } = planQuery;
   const r0 = asObj(template?.rewards);
   const c0 = asObj(template?.conditions);
   const l0 = asObj(template?.limits);
@@ -34,7 +39,7 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
 
   const [name, setName] = useState(template?.name ?? '');
   const [description, setDescription] = useState(template?.description ?? '');
-  const [type, setType] = useState<number>(template?.type ?? 1);
+  const [type, setType] = useState(Number(template?.type ?? 1));
   const [status, setStatus] = useState(template ? !!template.status : true);
   const [sort, setSort] = useState(String(template?.sort ?? 0));
   const [themeColor, setThemeColor] = useState(template?.theme_color || '#1890ff');
@@ -50,7 +55,7 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
   const [planId, setPlanId] = useState(str(r0.plan_id));
   const [planDays, setPlanDays] = useState(str(r0.plan_validity_days));
   const [randoms, setRandoms] = useState<RandomItem[]>(
-    (Array.isArray(r0.random_rewards) ? (r0.random_rewards as Obj[]) : []).map((x) => ({ weight: str(x.weight), balance: yuan(x.balance), transfer_enable: gb(x.transfer_enable), expire_days: str(x.expire_days), device_limit: str(x.device_limit) })),
+    (Array.isArray(r0.random_rewards) ? r0.random_rewards : []).map(asObj).map((x) => ({ original: x, weight: str(x.weight), balance: yuan(x.balance), transfer_enable: gb(x.transfer_enable), expire_days: str(x.expire_days), device_limit: str(x.device_limit) })),
   );
 
   // 使用条件与限制
@@ -62,7 +67,7 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
   const [disallowed, setDisallowed] = useState<number[]>(Array.isArray(c0.disallowed_plans) ? (c0.disallowed_plans as number[]).map(Number) : []);
   const [maxPerUser, setMaxPerUser] = useState(str(l0.max_use_per_user));
   const [cooldown, setCooldown] = useState(str(l0.cooldown_hours));
-  const [inviteRate, setInviteRate] = useState(str(l0.invite_reward_rate));
+  const [inviteRate, setInviteRate] = useState(str(r0.invite_reward_rate ?? l0.invite_reward_rate));
   const [startTime, setStartTime] = useState<number | null>(typeof s0.start_time === 'number' ? s0.start_time : null);
   const [endTime, setEndTime] = useState<number | null>(typeof s0.end_time === 'number' ? s0.end_time : null);
   const [bonus, setBonus] = useState(str(s0.festival_bonus));
@@ -74,29 +79,47 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
   const togglePlan = (list: number[], set: (v: number[]) => void, id: number, on: boolean) => set(on ? [...list, id] : list.filter((x) => x !== id));
 
   const submit = async () => {
+    if (busy) return;
     if (!name.trim()) return setError('请填写模板名称');
     if (themeColor && !/^#[0-9A-Fa-f]{6}$/.test(themeColor)) return setError('主题颜色格式不正确');
-    if (type === 2 && !planId) return setError('套餐礼品卡需要选择一个套餐');
-    if (type === 3 && randoms.some((x) => !(Number(x.weight) > 0))) return setError('随机奖励的权重必须大于 0');
+    if (type === 2 && !positiveInt(planId)) return setError('套餐礼品卡需要选择一个套餐');
+    if (type === 2 && planDays && !positiveInt(planDays) && planDays !== '0') return setError('套餐有效期需为整数天，留空使用默认值');
+    if (type === 3 && !randoms.length) return setError('请至少添加一项随机奖励');
+    if (type === 3 && randoms.some((x) => !positiveInt(x.weight))) return setError('随机奖励的权重必须是正整数');
+    if (inviteRate && !(Number(inviteRate) >= 0 && Number(inviteRate) <= 1)) return setError('邀请人奖励比例需在 0 到 1 之间');
+    if ([maxPerUser, cooldown, newUserOnly && newUserDays].some((v) => v && !positiveInt(v))) return setError('兑换次数、冷却小时和新用户天数需为正整数');
+    if (allowed.some((p) => disallowed.includes(p))) return setError('同一套餐不能同时允许和禁止');
+    if (startTime && endTime && startTime >= endTime) return setError('活动结束时间需晚于开始时间');
+    if (bonus && (!(Number(bonus) >= 1) || !startTime || !endTime)) return setError('请填写完整的活动时间和不小于 1 的奖励倍数');
 
-    // 从原数据出发，只改表单管理的键，其他键原样保留（与旧后台一致：隐藏字段也随表单一起提交）
+    // 切换类型时移除上一类型的奖励，保留外部插件扩展的键。
     const rewards = { ...r0 };
-    put(rewards, 'balance', balance, (n) => Math.round(n * 100));
-    put(rewards, 'transfer_enable', transfer, (n) => Math.round(n * GB));
-    put(rewards, 'expire_days', expireDays);
-    put(rewards, 'device_limit', deviceLimit);
-    if (resetPackage) rewards.reset_package = true;
-    else delete rewards.reset_package;
-    put(rewards, 'plan_id', planId);
-    put(rewards, 'plan_validity_days', planDays);
-    rewards.random_rewards = randoms.map((x) => {
-      const o: Obj = { weight: Number(x.weight) };
-      put(o, 'balance', x.balance, (n) => Math.round(n * 100));
-      put(o, 'transfer_enable', x.transfer_enable, (n) => Math.round(n * GB));
-      put(o, 'expire_days', x.expire_days);
-      put(o, 'device_limit', x.device_limit);
+    if (type !== Number(template?.type)) {
+      for (const key of [...quantityKeys, 'reset_package', 'plan_id', 'plan_validity_days', 'random_rewards']) delete rewards[key];
+    }
+    const quantities = (o: Obj, money: string, traffic: string, days: string, devices: string) => {
+      put(o, 'balance', money, (n) => Math.round(n * 100));
+      put(o, 'transfer_enable', traffic, (n) => Math.round(n * GB));
+      put(o, 'expire_days', days);
+      put(o, 'device_limit', devices);
       return o;
-    });
+    };
+    const invalid = (o: Obj) => quantityKeys.some((k) => o[k] != null && (!Number.isSafeInteger(o[k]) || Number(o[k]) < 0));
+    if (type === 1) {
+      quantities(rewards, balance, transfer, expireDays, deviceLimit);
+      if (invalid(rewards)) return setError('奖励不能为负数，天数和设备数需为整数');
+      if (!resetPackage && !hasReward(rewards)) return setError('请至少填写一项有效奖励');
+      if (resetPackage) rewards.reset_package = true;
+      else delete rewards.reset_package;
+    } else if (type === 2) {
+      put(rewards, 'plan_id', planId);
+      put(rewards, 'plan_validity_days', planDays);
+    } else if (type === 3) {
+      const pool = randoms.map((x) => quantities({ ...x.original, weight: Number(x.weight) }, x.balance, x.transfer_enable, x.expire_days, x.device_limit));
+      if (pool.some((o) => invalid(o) || !hasReward(o))) return setError('每个随机奖励项都需要有效的奖励内容');
+      rewards.random_rewards = pool;
+    }
+    put(rewards, 'invite_reward_rate', inviteRate);
 
     const conditions = { ...c0 };
     conditions.new_user_only = newUserOnly;
@@ -151,15 +174,20 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
   const planChecks = (list: number[], set: (v: number[]) => void) => (
     <div className="check-list">
       {plans.map((p) => <CheckItem key={p.id} label={p.name} checked={list.includes(p.id)} onChange={(on) => togglePlan(list, set, p.id, on)} />)}
-      {!plans.length && <span className="muted small">还没有套餐</span>}
+      {!planQuery.loading && !planQuery.error && !plans.length && <span className="muted small">还没有套餐</span>}
     </div>
   );
 
   return (
-    <Drawer open title={template ? '编辑礼品卡模板' : '添加礼品卡模板'} subtitle={template ? `#${template.id}` : '模板决定兑换后给用户什么奖励，以及谁能兑换'} onClose={onClose} width={760}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{template ? '保存' : '创建'}</Button></>}
+    <Drawer submitting={busy} open title={template ? '编辑礼品卡模板' : '添加礼品卡模板'} subtitle={template ? `#${template.id}` : '模板决定兑换后给用户什么奖励，以及谁能兑换'} onClose={onClose} width={760}
+      footer={<>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+        <Button variant="primary" loading={busy} onClick={submit}>{template ? '保存' : '创建'}</Button>
+      </>}
     >
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <OptionStatus label="套餐" query={planQuery} />
         <div className="form-section">基本信息</div>
         <Field label="模板名称" required>
           <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：新用户 10 元礼包" autoFocus />
@@ -182,17 +210,17 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
           <Field label="延长有效期"><Input type="number" min={0} step={1} value={expireDays} onChange={(e) => setExpireDays(e.target.value)} suffix="天" placeholder="不延长" /></Field>
           <Field label="增加设备数"><Input type="number" min={0} step={1} value={deviceLimit} onChange={(e) => setDeviceLimit(e.target.value)} suffix="台" placeholder="不增加" /></Field>
           <div className="field field-switch field-full"><Switch checked={resetPackage} onChange={setResetPackage} label="兑换时把当前套餐已用流量清零" /></div>
-          <div className="field-hint field-full">奖励流量、延长有效期或重置流量要求用户已有套餐。</div>
+          <div className="field-hint field-full">流量、有效期和设备奖励要求已有套餐。长期有效或设备不限时会保留原权益，其他奖励照常发放。</div>
         </>}
         {type === 2 && <>
           <Field label="指定套餐" required>
-            <Select value={planId} onChange={(e) => setPlanId(e.target.value)}>
+            <Select value={planId} disabled={planQuery.loading || !!planQuery.error} onChange={(e) => setPlanId(e.target.value)}>
               <option value="">请选择套餐</option>
               {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               {planId && !plans.some((p) => String(p.id) === planId) && <option value={planId}>#{planId}</option>}
             </Select>
           </Field>
-          <Field label="套餐有效期" hint="留空使用套餐默认有效期">
+          <Field label="套餐有效期" hint="留空或填 0 时取最短可购买周期的天数，纯一次性套餐长期有效">
             <Input type="number" min={0} step={1} value={planDays} onChange={(e) => setPlanDays(e.target.value)} suffix="天" />
           </Field>
           <div className="field-hint field-full">套餐礼品卡只能由当前没有有效套餐的用户兑换。</div>
@@ -241,7 +269,7 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
         <div className="form-section">使用限制</div>
         <Field label="每个用户最多兑换" hint="留空不限制"><Input type="number" min={1} step={1} value={maxPerUser} onChange={(e) => setMaxPerUser(e.target.value)} suffix="次" /></Field>
         <Field label="同模板冷却时间" hint="留空不限制"><Input type="number" min={1} step={1} value={cooldown} onChange={(e) => setCooldown(e.target.value)} suffix="小时" /></Field>
-        <Field label="邀请人奖励比例" hint="例如 0.2 表示 20%"><Input type="number" min={0} max={1} step="0.01" value={inviteRate} onChange={(e) => setInviteRate(e.target.value)} placeholder="0.2" /></Field>
+        <Field label="邀请人奖励比例" hint="例如 0.2 表示余额和流量的 20%，保存后对后续兑换生效"><Input type="number" min={0} max={1} step="0.01" value={inviteRate} onChange={(e) => setInviteRate(e.target.value)} placeholder="0.2" /></Field>
 
         <div className="form-section">节日加成（可选）</div>
         <Field label="活动开始"><Input type="datetime-local" value={tsToLocalInput(startTime)} onChange={(e) => setStartTime(localInputToTs(e.target.value))} /></Field>
@@ -257,7 +285,6 @@ export function TemplateForm({ template, onClose, onSaved }: { template: GiftCar
         </Field>
         <Field label="图标地址"><Input value={icon} onChange={(e) => setIcon(e.target.value)} placeholder="https://…" /></Field>
         <Field label="背景图片" full><Input value={bg} onChange={(e) => setBg(e.target.value)} placeholder="https://…" /></Field>
-        {error && <div className="form-error field-full" role="alert">{error}</div>}
       </form>
     </Drawer>
   );

@@ -5,7 +5,6 @@ use App\Services\UpdateService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\File;
 
 /*
 |--------------------------------------------------------------------------
@@ -29,44 +28,36 @@ Route::get('/', function (Request $request) {
         }
     }
 
-    $theme = admin_setting('frontend_theme', ThemeService::DEFAULT_THEME);
     $themeService = new ThemeService();
+    $selected = $themeService->active();
 
-    try {
-        if (!$themeService->getThemeViewPath($theme)) {
-            Log::warning('Theme unavailable, using built-in theme for this request', ['theme' => $theme]);
-            $theme = ThemeService::DEFAULT_THEME;
-        }
-
-        if (!$themeService->getThemeViewPath($theme)) {
-            throw new Exception('主题视图文件不存在');
-        }
-
-        $publicThemePath = public_path('theme/' . $theme);
-        if (!File::exists($publicThemePath)) {
-            $themePath = $themeService->getThemePath($theme);
-            if (!$themePath || !File::copyDirectory($themePath, $publicThemePath)) {
-                throw new Exception('主题初始化失败');
+    // Render within the try block so a missing partial in an installed theme
+    // falls back for this request only. Keep the administrator's selection.
+    foreach (array_unique([$selected, ThemeService::DEFAULT_THEME]) as $theme) {
+        try {
+            $viewPath = $themeService->getThemeViewPath($theme);
+            if (!$viewPath) {
+                throw new RuntimeException('主题视图文件不存在');
             }
-            Log::info('Theme initialized in public directory', ['theme' => $theme]);
+            $themeService->publishAssets($theme);
+            $data = [
+                'title' => admin_setting('app_name', 'Xboard'),
+                'theme' => $theme,
+                'version' => app(UpdateService::class)->getCurrentVersion(),
+                'description' => admin_setting('app_description', 'Xboard is best'),
+                'logo' => admin_setting('logo'),
+                'theme_config' => $themeService->getConfig($theme),
+            ];
+            // Laravel treats dots in view names as subdirectories. A version
+            // in an installed theme's folder name must remain literal.
+            return str_contains($theme, '.')
+                ? response(view()->file($viewPath, $data))
+                : response()->view('theme::' . $theme . '.dashboard', $data);
+        } catch (Throwable $e) {
+            Log::error('Theme rendering failed', ['theme' => $theme, 'error' => $e->getMessage()]);
         }
-
-        $renderParams = [
-            'title' => admin_setting('app_name', 'Xboard'),
-            'theme' => $theme,
-            'version' => app(UpdateService::class)->getCurrentVersion(),
-            'description' => admin_setting('app_description', 'Xboard is best'),
-            'logo' => admin_setting('logo'),
-            'theme_config' => $themeService->getConfig($theme)
-        ];
-        return view('theme::' . $theme . '.dashboard', $renderParams);
-    } catch (Exception $e) {
-        Log::error('Theme rendering failed', [
-            'theme' => $theme,
-            'error' => $e->getMessage()
-        ]);
-        abort(500, '主题加载失败');
     }
+    abort(500, '主题加载失败');
 });
 
 $adminPath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));

@@ -21,9 +21,12 @@ class ServerService
      */
     public static function getAllServers(): Collection
     {
-        $query = Server::orderBy('sort', 'ASC');
+        $servers = Server::with('parent')->orderBy('sort', 'ASC')->get();
+        foreach ($servers->chunk(100) as $batch) {
+            Server::preloadStatus($batch);
+        }
 
-        return $query->get()->append([
+        return $servers->append([
             'last_check_at',
             'last_push_at',
             'online',
@@ -55,6 +58,7 @@ class ServerService
     public static function getAvailableServers(User $user): array
     {
         $servers = Server::forGroup($user->group_id)
+            ->with('parent:id,created_at')
             ->where('show', true)
             ->where(function ($query) {
                 $query->whereNull('transfer_enable')
@@ -68,10 +72,14 @@ class ServerService
         // MX workers only receive users with remaining quota, and machines
         // only start enabled nodes. Do not advertise MX entries they cannot serve.
         $servers = $servers->reject(fn (Server $server) =>
-            $server->type === Server::TYPE_MX
-            && (!$server->enabled || $user->u + $user->d >= $user->transfer_enable)
+            ($server->parent_id && !$server->parent)
+            || ($server->type === Server::TYPE_MX
+                && (!$server->enabled || $user->u + $user->d >= $user->transfer_enable))
         )->values();
 
+        foreach ($servers->chunk(150) as $batch) {
+            Server::preloadStatus($batch, ['LAST_CHECK_AT', 'LAST_PUSH_AT', 'ONLINE_USER']);
+        }
         $servers = $servers->map(function ($server) use ($user) {
             // 判断动态端口
             if (str_contains($server->port, '-')) {
@@ -82,6 +90,7 @@ class ServerService
                 $server->port = (int) $server->port;
             }
             $server->password = $server->generateServerPassword($user);
+            $server->unsetRelation('parent');
             $server->rate = $server->getCurrentRate();
             if ($server->type === Server::TYPE_MX) {
                 $settings = $server->protocol_settings;
@@ -98,7 +107,7 @@ class ServerService
 
     /**
      * 根据权限组获取可用的用户列表
-     * @param array $groupIds
+     * @param Server $node
      * @return Collection
      */
     public static function getAvailableUsers(Server $node)

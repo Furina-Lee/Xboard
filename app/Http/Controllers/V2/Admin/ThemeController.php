@@ -51,7 +51,8 @@ class ThemeController extends Controller
             }
 
             // 检查主题目录权限
-            $themePath = base_path('theme');
+            $themePath = storage_path('theme');
+            File::ensureDirectoryExists($themePath);
             if (!is_writable($themePath)) {
                 throw new ApiException('主题目录无写入权限');
             }
@@ -105,7 +106,7 @@ class ThemeController extends Controller
     {
         $data = [
             'themes' => $this->themeService->getList(),
-            'active' => admin_setting('frontend_theme', ThemeService::DEFAULT_THEME)
+            'active' => $this->themeService->active()
         ];
         return $this->success($data);
     }

@@ -8,11 +8,13 @@ export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, deps: unkno
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const pending = useRef<AbortController | null>(null);
   const fnRef = useRef(fn);
   fnRef.current = fn;
 
   useEffect(() => {
     const ctrl = new AbortController();
+    pending.current = ctrl;
     setLoading(true);
     setError(null);
     fnRef
@@ -30,7 +32,12 @@ export function useAsync<T>(fn: (signal: AbortSignal) => Promise<T>, deps: unkno
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
 
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => {
+    // 刷新和关闭编辑器在同一帧生效，避免旧列表短暂允许排序、切换等操作。
+    pending.current?.abort();
+    setLoading(true);
+    setTick((t) => t + 1);
+  }, []);
   return { data, error, loading, reload, setData };
 }
 

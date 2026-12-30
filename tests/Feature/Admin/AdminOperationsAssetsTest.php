@@ -2,14 +2,79 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Models\User;
+use App\Services\AdminThemeService;
+use App\Support\Setting;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Queue;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class AdminOperationsAssetsTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_legacy_palette_upload_select_and_render(): void
+    {
+        Queue::fake();
+        $this->actingAs(User::create([
+            'email' => 'palette@example.test', 'password' => 'test', 'uuid' => 'palette',
+            'token' => 'palette', 'is_admin' => 1,
+        ]), 'sanctum');
+        $url = route('admin-theme.index', [], false);
+        $file = static fn () => UploadedFile::fake()->createWithContent('palette.json', json_encode([
+            'id' => 'palette-test', 'light' => ['primary' => '191 50% 39%'], 'dark' => ['primary' => '191 70% 72%'],
+        ], JSON_THROW_ON_ERROR));
+        $this->withHeader('Accept', 'application/json')
+            ->post($url . '/upload', ['theme' => $file()])->assertOk()->assertJsonFragment(['palette-test']);
+        $this->postJson($url . '/select', ['id' => 'palette-test'])->assertOk()->assertJsonPath('selected', 'palette-test');
+        $this->getJson($url)->assertOk()->assertJsonPath('selected', 'palette-test');
+        $this->get(route('admin.entry', [], false) . '?legacy=1')->assertOk()
+            ->assertSee('--primary:191 50% 39%', false)->assertSee('--primary:191 70% 72%', false);
+        $this->post($url . '/upload', ['theme' => $file()])->assertUnprocessable();
+    }
+
+    public function test_an_upload_does_not_replace_a_palette_added_since_the_request_started(): void
+    {
+        $themes = app(AdminThemeService::class);
+        $this->assertSame([], $themes->uploaded());
+        $colors = ['light' => ['primary' => '0 0% 10%'], 'dark' => ['primary' => '0 0% 90%']];
+        // Another request completed while this one was waiting for the upload lock.
+        (new Setting())->set('admin_theme_uploads', ['other-editor' => $colors]);
+        $themes->upload(json_encode(['id' => 'this-editor'] + $colors, JSON_THROW_ON_ERROR));
+        $this->assertSame(['other-editor', 'this-editor'], array_keys($themes->uploaded()));
+    }
+
+    public function test_built_in_panels_load_local_assets_on_the_visiting_origin_even_behind_a_proxy(): void
+    {
+        // Reproduce a multi-domain installation with a stale HTTP asset host.
+        config(['app.url' => 'http://old.example.test']);
+        app('url')->useAssetOrigin('http://old.example.test');
+        app(\App\Services\ThemeService::class);
+        admin_setting(['admin_theme_selected' => ['id' => 'minimal']]);
+        $params = ['title' => 'Example', 'description' => '', 'version' => 'test', 'logo' => '', 'theme_config' => []];
+        $views = [
+            'admin' => ['js/admin-theme-picker.js', 'js/admin-loon-translations.js', 'css/admin-node-installer.css',
+                'css/admin-theme-picker.css', 'assets/admin/themes/base.css', 'assets/admin/themes/minimal/theme.css'],
+            'admin-next' => ['assets/admin-next/assets/'],
+            'theme::Xboard.dashboard' => ['assets/user/xboard/achen-1.4.4/app.js', 'assets/user/xboard/achen-1.4.4/app.css'],
+            'theme::AchenBuiltin.dashboard' => ['assets/user/xboard/achen-1.4.4/app.js', 'assets/user/xboard/achen-1.4.4/app.css'],
+        ];
+        foreach ($views as $name => $expected) {
+            $html = view($name, $params + ['secure_path' => 'demo'])->render();
+            $this->assertStringNotContainsString('old.example.test', $html, $name);
+            foreach ($expected as $path) {
+                $this->assertStringContainsString('="/' . $path, $html, $name);
+            }
+            preg_match_all('/(?:src|href)="(\/[^"?]+\.(?:css|js))(?:\?[^"]*)?"/', $html, $matches);
+            $this->assertNotEmpty($matches[1], $name);
+            foreach ($matches[1] as $path) {
+                $this->assertFileExists(public_path(ltrim($path, '/')), $name);
+            }
+        }
+    }
 
     public function test_next_admin_is_default_and_legacy_is_available_for_all_sites(): void
     {

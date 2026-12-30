@@ -14,7 +14,7 @@ export function SortList<T>({ title, items, rowKey, render, onClose, onSave }: {
   const [list, setList] = useState(items);
   const [busy, setBusy] = useState(false);
   const move = (i: number, to: number) => {
-    if (to < 0 || to >= list.length || to === i) return;
+    if (busy || to < 0 || to >= list.length || to === i) return;
     const next = [...list];
     const [x] = next.splice(i, 1);
     next.splice(to, 0, x);
@@ -24,6 +24,7 @@ export function SortList<T>({ title, items, rowKey, render, onClose, onSave }: {
   const [drag, setDrag] = useState<{ index: number; offset: number } | null>(null);
   const dragRef = useRef<{ index: number; startY: number; height: number } | null>(null);
   const onGripDown = (e: PointerEvent<HTMLSpanElement>, i: number) => {
+    if (busy) return;
     const li = e.currentTarget.closest('li');
     if (!li) return;
     e.preventDefault();
@@ -50,6 +51,7 @@ export function SortList<T>({ title, items, rowKey, render, onClose, onSave }: {
     setDrag(null);
   };
   const save = async () => {
+    if (busy || dragRef.current) return;
     setBusy(true);
     try {
       await onSave(list);
@@ -58,7 +60,7 @@ export function SortList<T>({ title, items, rowKey, render, onClose, onSave }: {
     }
   };
   return (
-    <Card title={title} extra={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={save}>保存排序</Button></>} padded={false}>
+    <Card title={title} extra={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={!!drag} onClick={save}>保存排序</Button></>} padded={false}>
       <ol className="sort-list">
         {list.map((x, i) => (
           <li
@@ -80,10 +82,10 @@ export function SortList<T>({ title, items, rowKey, render, onClose, onSave }: {
             <span className="sort-index">{i + 1}</span>
             {render(x)}
             <span className="toolbar-spacer" />
-            <Button size="sm" variant="ghost" icon={<ChevronsUp size={14} />} disabled={i === 0} onClick={() => move(i, 0)} aria-label="移到最前" />
-            <Button size="sm" variant="ghost" icon={<ArrowUp size={14} />} disabled={i === 0} onClick={() => move(i, i - 1)} aria-label="上移" />
-            <Button size="sm" variant="ghost" icon={<ArrowDown size={14} />} disabled={i === list.length - 1} onClick={() => move(i, i + 1)} aria-label="下移" />
-            <Button size="sm" variant="ghost" icon={<ChevronsDown size={14} />} disabled={i === list.length - 1} onClick={() => move(i, list.length - 1)} aria-label="移到最后" />
+            <Button size="sm" variant="ghost" icon={<ChevronsUp size={14} />} disabled={busy || i === 0} onClick={() => move(i, 0)} aria-label="移到最前" />
+            <Button size="sm" variant="ghost" icon={<ArrowUp size={14} />} disabled={busy || i === 0} onClick={() => move(i, i - 1)} aria-label="上移" />
+            <Button size="sm" variant="ghost" icon={<ArrowDown size={14} />} disabled={busy || i === list.length - 1} onClick={() => move(i, i + 1)} aria-label="下移" />
+            <Button size="sm" variant="ghost" icon={<ChevronsDown size={14} />} disabled={busy || i === list.length - 1} onClick={() => move(i, list.length - 1)} aria-label="移到最后" />
           </li>
         ))}
       </ol>

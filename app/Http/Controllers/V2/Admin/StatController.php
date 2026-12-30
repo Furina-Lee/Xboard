@@ -13,6 +13,7 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Services\StatisticalService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class StatController extends Controller
 {
@@ -21,12 +22,26 @@ class StatController extends Controller
     {
         $this->service = $service;
     }
+
+    private function onlineNodeCount(): int
+    {
+        $servers = Server::query()->get(['id', 'type', 'parent_id', 'enabled'])
+            ->reject(fn (Server $server) => $server->enabled === false);
+        // A child shares the root's heartbeat. A cached heartbeat can outlive
+        // the root being disabled or deleted, so only sample current roots.
+        $roots = $servers->filter(fn (Server $server) => !$server->parent_id)->keyBy('id');
+        foreach ($roots->chunk(200) as $batch) {
+            Server::preloadStatus($batch, ['LAST_CHECK_AT']);
+        }
+        $online = $roots->filter(fn (Server $server) => (bool) $server->is_online);
+        return $servers->filter(fn (Server $server) =>
+            $online->has($server->parent_id ?: $server->id)
+        )->count();
+    }
+
     public function getOverride(Request $request)
     {
-        // 获取在线节点数
-        $onlineNodes = Server::all()->filter(function ($server) {
-            return !!$server->is_online;
-        })->count();
+        $onlineNodes = $this->onlineNodeCount();
         // 获取在线设备数和在线用户数
         $onlineDevices = User::where('t', '>=', time() - 600)
             ->sum('online_count');
@@ -35,20 +50,20 @@ class StatController extends Controller
 
         // 获取今日流量统计
         $todayStart = strtotime('today');
-        $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
+        $todayTraffic = StatServer::where('record_type', 'd')->where('record_at', '>=', $todayStart)
             ->where('record_at', '<', time())
             ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         // 获取本月流量统计
         $monthStart = strtotime(date('Y-m-1'));
-        $monthTraffic = StatServer::where('record_at', '>=', $monthStart)
+        $monthTraffic = StatServer::where('record_type', 'd')->where('record_at', '>=', $monthStart)
             ->where('record_at', '<', time())
             ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         // 获取总流量统计
-        $totalTraffic = StatServer::selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
+        $totalTraffic = StatServer::where('record_type', 'd')->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         return [
@@ -217,7 +232,7 @@ class StatController extends Controller
     // 获取当日实时流量排行
     public function getServerLastRank()
     {
-        $data = $this->service->getServerRank();
+        $data = $this->service->getServerRank('today');
         return $this->success(data: $data);
     }
     // 获取昨日节点流量排行
@@ -230,7 +245,8 @@ class StatController extends Controller
     public function getStatUser(Request $request)
     {
         $request->validate([
-            'user_id' => 'required|integer'
+            'user_id' => 'required|integer',
+            'pageSize' => 'sometimes|integer|min:1|max:500',
         ]);
 
         $pageSize = $request->input('pageSize', 10);
@@ -245,8 +261,35 @@ class StatController extends Controller
         ];
     }
 
+    private function setReportPeriod(Request $request): void
+    {
+        $request->validate([
+            'start_at' => 'nullable|integer|min:0',
+            'end_at' => 'nullable|integer|min:1',
+        ]);
+        $end = $request->input('end_at') ?? now()->addDay()->startOfDay()->timestamp;
+        $start = $request->input('start_at') ?? now()->setTimestamp((int) $end)->subDays(30)->timestamp;
+        if ($start >= $end) {
+            throw ValidationException::withMessages(['end_at' => '结束时间必须晚于开始时间']);
+        }
+        $this->service->setStartAt((int) $start);
+        $this->service->setEndAt((int) $end);
+    }
+
+    public function getRanking(Request $request)
+    {
+        $request->validate([
+            'type' => 'required|in:server_traffic_rank,user_consumption_rank,invite_rank',
+            'limit' => 'sometimes|integer|min:1|max:500',
+        ]);
+        $this->setReportPeriod($request);
+        return $this->success($this->service->getRanking($request->input('type'), $request->integer('limit', 20)));
+    }
+
     public function getStatRecord(Request $request)
     {
+        $request->validate(['type' => 'required|in:paid_total,commission_total,register_count']);
+        $this->setReportPeriod($request);
         return [
             'data' => $this->service->getStatRecord($request->input('type'))
         ];
@@ -265,10 +308,7 @@ class StatController extends Controller
         $todayStart = strtotime('today');
         $yesterdayStart = strtotime('-1 day', $todayStart);
 
-        // 获取在线节点数
-        $onlineNodes = Server::all()->filter(function ($server) {
-            return !!$server->is_online;
-        })->count();
+        $onlineNodes = $this->onlineNodeCount();
 
         // 获取在线设备数和在线用户数
         $onlineDevices = User::where('t', '>=', time() - 600)
@@ -277,19 +317,19 @@ class StatController extends Controller
             ->count();
 
         // 获取今日流量统计
-        $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
+        $todayTraffic = StatServer::where('record_type', 'd')->where('record_at', '>=', $todayStart)
             ->where('record_at', '<', time())
             ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         // 获取本月流量统计
-        $monthTraffic = StatServer::where('record_at', '>=', $currentMonthStart)
+        $monthTraffic = StatServer::where('record_type', 'd')->where('record_at', '>=', $currentMonthStart)
             ->where('record_at', '<', time())
             ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         // 获取总流量统计
-        $totalTraffic = StatServer::selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
+        $totalTraffic = StatServer::where('record_type', 'd')->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
             ->first();
 
         // Today's income
@@ -335,10 +375,11 @@ class StatController extends Controller
         $totalUsers = User::count();
 
         // Active users (users with valid subscription)
-        $activeUsers = User::where(function ($query) {
-            $query->where('expired_at', '>=', time())
-                ->orWhere('expired_at', NULL);
-        })->count();
+        $activeUsers = User::where('banned', false)
+            ->where('plan_id', '>', 0)
+            ->where('transfer_enable', '>', 0)
+            ->where(fn ($query) => $query->where('expired_at', '>', time())->orWhereNull('expired_at'))
+            ->count();
 
         // Previous month income for growth calculation
         $twoMonthsAgoIncome = Order::where('created_at', '>=', $twoMonthsAgoStart)
@@ -431,54 +472,43 @@ class StatController extends Controller
     {
         $request->validate([
             'type' => 'required|in:node,user',
+            'days' => 'nullable|integer|min:1|max:366',
             'start_time' => 'nullable|integer|min:1000000000|max:9999999999',
-            'end_time' => 'nullable|integer|min:1000000000|max:9999999999'
+            'end_time' => 'nullable|integer|min:1000000000|max:9999999999',
         ]);
 
         $type = $request->input('type');
-        $startDate = $request->input('start_time', strtotime('-7 days'));
-        $endDate = $request->input('end_time', time());
-        $previousStartDate = $startDate - ($endDate - $startDate);
-        $previousEndDate = $startDate;
-
-        if ($type === 'node') {
-            // Get node traffic data
-            $currentData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $startDate)
-                ->where('record_at', '<=', $endDate)
-                ->groupBy('server_id')
-                ->orderBy('value', 'DESC')
-                ->limit(10)
-                ->get();
-
-            // Get previous period data for comparison
-            $previousData = StatServer::selectRaw('server_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $previousStartDate)
-                ->where('record_at', '<', $previousEndDate)
-                ->whereIn('server_id', $currentData->pluck('id'))
-                ->groupBy('server_id')
-                ->get()
-                ->keyBy('id');
-
+        $endDate = (int) ($request->input('end_time') ?? time());
+        $lastDay = now()->setTimestamp($endDate)->startOfDay();
+        if ($request->filled('days') || !$request->filled('start_time')) {
+            // Daily records follow the panel timezone, including across DST changes.
+            $days = (int) ($request->input('days') ?? 7);
+            $firstDay = $lastDay->copy()->subDays($days - 1);
+            $startDate = $firstDay->timestamp;
         } else {
-            // Get user traffic data
-            $currentData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $startDate)
-                ->where('record_at', '<=', $endDate)
-                ->groupBy('user_id')
-                ->orderBy('value', 'DESC')
-                ->limit(10)
-                ->get();
-
-            // Get previous period data for comparison
-            $previousData = StatUser::selectRaw('user_id as id, SUM(u + d) as value')
-                ->where('record_at', '>=', $previousStartDate)
-                ->where('record_at', '<', $previousEndDate)
-                ->whereIn('user_id', $currentData->pluck('id'))
-                ->groupBy('user_id')
-                ->get()
-                ->keyBy('id');
+            $startDate = $request->integer('start_time');
+            if ($startDate > $endDate) {
+                throw ValidationException::withMessages(['end_time' => '结束时间不能早于开始时间']);
+            }
+            $firstDay = now()->setTimestamp($startDate)->startOfDay();
+            if ($firstDay->timestamp < $startDate) {
+                $firstDay->addDay();
+            }
+            $days = $firstDay > $lastDay ? 0 : 1 + (int) $firstDay->diffInDays($lastDay);
         }
+
+        $column = $type === 'node' ? 'server_id' : 'user_id';
+        $stats = $type === 'node' ? StatServer::query() : StatUser::query();
+        $stats->where('record_type', 'd')
+            ->selectRaw("{$column} as id, SUM(u + d) as value")
+            ->groupBy($column);
+
+        $currentData = (clone $stats)->whereBetween('record_at', [$startDate, $endDate])
+            ->orderByDesc('value')->orderBy($column)->limit(10)->get();
+        $previousData = $stats->whereIn($column, $currentData->pluck('id'))
+            ->where('record_at', '>=', $firstDay->copy()->subDays($days)->timestamp)
+            ->where('record_at', '<', $firstDay->timestamp)
+            ->get()->keyBy('id');
 
         $result = [];
         $ids = $currentData->pluck('id');

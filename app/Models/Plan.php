@@ -40,6 +40,10 @@ class Plan extends Model
     protected $table = 'v2_plan';
     protected $dateFormat = 'U';
 
+    // Omitted capacity on new plans means the same as a blank admin form.
+    // Preserve an explicit zero, which existing catalogues use for "sold out".
+    protected $attributes = ['capacity_limit' => null];
+
     // 定义流量重置方式
     public const RESET_TRAFFIC_FOLLOW_SYSTEM = null;    // 跟随系统设置
     public const RESET_TRAFFIC_FIRST_DAY_MONTH = 0;  // 每月1号
@@ -173,9 +177,9 @@ class Plan extends Model
      * 获取指定周期的价格
      *
      * @param string $period
-     * @return int|null
+     * @return int|float|null
      */
-    public function getPriceByPeriod(string $period): ?int
+    public function getPriceByPeriod(string $period): int|float|null
     {
         return $this->prices[$period] ?? null;
     }
@@ -189,8 +193,7 @@ class Plan extends Model
     {
         return array_filter(
             self::getAvailablePeriods(),
-            fn($period) => isset($this->prices[$period])
-            && $this->prices[$period] > 0,
+            fn($period) => is_numeric($this->prices[$period] ?? null) && $this->prices[$period] >= 0,
             ARRAY_FILTER_USE_KEY
         );
     }
@@ -199,11 +202,11 @@ class Plan extends Model
      * 设置指定周期的价格
      *
      * @param string $period
-     * @param int $price
+     * @param int|float $price
      * @return void
      * @throws InvalidArgumentException
      */
-    public function setPeriodPrice(string $period, int $price): void
+    public function setPeriodPrice(string $period, int|float $price): void
     {
         if (!array_key_exists($period, self::getAvailablePeriods())) {
             throw new InvalidArgumentException("Invalid period: {$period}");
@@ -239,7 +242,7 @@ class Plan extends Model
 
         $priceList = [];
         foreach ($prices as $period => $price) {
-            if (isset($periods[$period]) && $price > 0) {
+            if (isset($periods[$period]) && is_numeric($price) && $price >= 0) {
                 $priceList[$period] = [
                     'period' => $periods[$period],
                     'price' => $price,
@@ -267,9 +270,9 @@ class Plan extends Model
     /**
      * 获取重置流量的价格
      *
-     * @return int
+     * @return int|float
      */
-    public function getResetTrafficPrice(): int
+    public function getResetTrafficPrice(): int|float
     {
         return $this->prices[self::PRICE_TYPE_RESET_TRAFFIC] ?? 0;
     }
@@ -336,10 +339,10 @@ class Plan extends Model
     /**
      * 设置重置流量价格
      *
-     * @param int $price
+     * @param int|float $price
      * @return void
      */
-    public function setResetTrafficPrice(int $price): void
+    public function setResetTrafficPrice(int|float $price): void
     {
         $prices = $this->prices ?? [];
         $prices[self::PRICE_TYPE_RESET_TRAFFIC] = max(0, $price);

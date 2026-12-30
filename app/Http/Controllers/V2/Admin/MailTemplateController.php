@@ -46,8 +46,8 @@ class MailTemplateController extends Controller
             'required_vars' => $meta['required_vars'],
             'optional_vars' => $meta['optional_vars'],
             'customized' => $db !== null,
-            'subject' => $db?->subject ?? $this->getDefaultSubject($name),
-            'content' => $db?->content ?? $this->getDefaultContent($name),
+            'subject' => $db->subject ?? $this->getDefaultSubject($name),
+            'content' => $db->content ?? $this->getDefaultContent($name),
         ]);
     }
 
@@ -136,7 +136,7 @@ class MailTemplateController extends Controller
     private function getTestVars(string $name): array
     {
         $appName = admin_setting('app_name', 'XBoard');
-        $appUrl = admin_setting('app_url', 'https://example.com');
+        $appUrl = url('/');
 
         return match ($name) {
             'verify' => [
@@ -202,6 +202,9 @@ class MailTemplateController extends Controller
      */
     private static function bladeToPlaceholder(string $blade): string
     {
+        // The editor handles placeholders only. Show the link with its URL
+        // placeholder, without the built-in view's optional-link directives.
+        $blade = str_replace(['@if (!empty($url))', '@endif'], '', $blade);
         // {{$var}} → {{var}}
         $result = preg_replace('/\{\{\s*\$([a-zA-Z_]+)\s*\}\}/', '{{$1}}', $blade);
         // {!! nl2br($var) !!} → {{var}}

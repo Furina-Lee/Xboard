@@ -11,6 +11,18 @@ use Illuminate\Support\Facades\Redis;
 
 class NodeSyncService
 {
+    public const PENDING_QUOTA_CHECKS = 'traffic:pending_check';
+
+    /** Recheck current usage, never submit the same traffic for accounting again. */
+    public static function queueQuotaCheck(array $userIds): void
+    {
+        foreach (array_chunk($userIds, 500) as $batch) {
+            if (Redis::sadd(self::PENDING_QUOTA_CHECKS, ...$batch) === false) {
+                throw new \RuntimeException('Unable to queue a traffic quota check.');
+            }
+        }
+    }
+
     /**
      * Check if node has active WS connection
      */
@@ -39,16 +51,34 @@ class NodeSyncService
      */
     public static function notifyUsersUpdatedByGroup(int $groupId): void
     {
-        $servers = Server::forGroup($groupId)
-            ->get();
+        self::notifyUsersUpdatedByGroups([$groupId]);
+    }
 
-        foreach ($servers as $server) {
-            if (!self::isNodeOnline($server->id))
-                continue;
+    /** @param list<int> $groupIds */
+    public static function notifyUsersUpdatedByGroups(array $groupIds): bool
+    {
+        $published = true;
+        $seen = [];
+        // A single node can serve both sides of a plan change.
+        foreach (array_chunk($groupIds, 100) as $batch) {
+            $servers = Server::where(function ($query) use ($batch) {
+                foreach ($batch as $groupId) {
+                    $query->orWhere(fn ($q) => $q->forGroup($groupId));
+                }
+            })->lazyById(100);
 
-            $users = ServerService::getAvailableUsers($server)->toArray();
-            self::push($server->id, 'sync.users', ['users' => $users]);
+            foreach ($servers as $server) {
+                if (isset($seen[$server->id]) || !self::isNodeOnline($server->id)) {
+                    continue;
+                }
+                $seen[$server->id] = true;
+                $users = ServerService::getAvailableUsers($server)->toArray();
+                if (!self::tryPush($server->id, 'sync.users', ['users' => $users])) {
+                    $published = false;
+                }
+            }
         }
+        return $published;
     }
 
     /**
@@ -104,7 +134,11 @@ class NodeSyncService
         }
     }
 
-    public static function notifyQuotaExceeded(array $userIds): int
+    /**
+     * Return publications accepted by the WS subscriber, not just cached online nodes.
+     * @param null|callable(array): void $onPublishFailed Receives affected user IDs once per group.
+     */
+    public static function notifyQuotaExceeded(array $userIds, ?callable $onPublishFailed = null): int
     {
         if ($userIds === []) {
             return 0;
@@ -129,14 +163,22 @@ class NodeSyncService
                 ->get(['id']);
 
             $removedUsers = $groupUsers->map(fn ($user) => ['id' => $user->id])->values()->all();
+            $failed = false;
             foreach ($servers as $server) {
-                if (self::isNodeOnline($server->id)) {
-                    self::push($server->id, 'sync.user.delta', [
-                        'action' => 'remove',
-                        'users' => $removedUsers,
-                    ]);
-                    $notified++;
+                if (!self::isNodeOnline($server->id)) {
+                    continue;
                 }
+                if (self::tryPush($server->id, 'sync.user.delta', [
+                    'action' => 'remove',
+                    'users' => $removedUsers,
+                ])) {
+                    $notified++;
+                } else {
+                    $failed = true;
+                }
+            }
+            if ($failed && $onPublishFailed) {
+                $onPublishFailed(array_column($removedUsers, 'id'));
             }
         }
 
@@ -195,11 +237,12 @@ class NodeSyncService
     public static function tryPush(int $nodeId, string $event, array $data): bool
     {
         try {
-            return Redis::publish('node:push', json_encode([
+            $subscribers = Redis::publish('node:push', json_encode([
                 'node_id' => $nodeId,
                 'event' => $event,
                 'data' => $data,
-            ], JSON_THROW_ON_ERROR)) > 0;
+            ], JSON_THROW_ON_ERROR));
+            return is_numeric($subscribers) && $subscribers > 0;
         } catch (\Throwable $e) {
             Log::warning("[NodePush] Redis publish failed: {$e->getMessage()}", [
                 'node_id' => $nodeId,

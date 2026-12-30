@@ -5,7 +5,6 @@ import {
 } from 'lucide-react';
 import { api, getSettings } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import { usePlans } from '../../lib/catalog';
 import { Badge, Button, Card, Empty, KV, PageHeader, Spinner } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
 import { allFields, diffValues, SECRET_MASK, SECTIONS, type SectionDef, type Values } from './schema';
@@ -39,6 +38,26 @@ function normalize(section: SectionDef, patch: Values): Values {
     if (f.type === 'secret' && out[f.key] === SECRET_MASK) delete out[f.key];
   }
   return out;
+}
+
+function numericError(section: SectionDef, values: Values, patch: Values): string {
+  for (const field of allFields(section)) {
+    if (field.type !== 'number' || !(field.key in patch) || patch[field.key] === '') continue;
+    const n = patch[field.key];
+    if (!/^(?:\d+|\d*\.\d+)$/.test(String(values[field.key]).trim()) || !Number.isFinite(n)) {
+      return `${field.label}需为有效的非负数字`;
+    }
+    if (!field.step && !Number.isSafeInteger(n)) return `${field.label}需为非负整数`;
+    if (field.step === '0.01' && /\.\d{3,}$/.test(String(values[field.key]).trim())) {
+      return `${field.label}最多保留两位小数`;
+    }
+    if (field.suffix === '%' && n > 100) return `${field.label}不能超过 100%`;
+  }
+  if (Number(values.commission_distribution_enable) && Object.keys(patch).some((k) => k.startsWith('commission_distribution_'))) {
+    const total = [1, 2, 3].reduce((sum, i) => sum + Math.round(Number(values[`commission_distribution_l${i}`] || 0) * 100), 0);
+    if (total > 10000) return '三级分销的比例合计不能超过 100%';
+  }
+  return '';
 }
 
 function MailTest() {
@@ -120,7 +139,6 @@ function TelegramWebhook() {
 
 function SectionForm({ section, original, onSaved, onDirty }: { section: SectionDef; original: Values; onSaved: (patch: Values) => void; onDirty: (n: number) => void }) {
   const fb = useFeedback();
-  const plans = usePlans();
   const [values, setValues] = useState<Values>(original);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -139,7 +157,9 @@ function SectionForm({ section, original, onSaved, onDirty }: { section: Section
   }, [dirtyCount, busy]);
 
   const save = async () => {
-    if (!dirtyCount) return;
+    if (!dirtyCount || busy) return;
+    const invalid = numericError(section, values, patch);
+    if (invalid) return setError(invalid);
     const newPath = 'secure_path' in patch ? String(patch.secure_path) : null;
     if (newPath) {
       const ok = await fb.confirm({
@@ -190,10 +210,11 @@ function SectionForm({ section, original, onSaved, onDirty }: { section: Section
               {visible.map((f) => (
                 <SettingField
                   key={f.key}
-                  def={f}
+                  def={f.key === 'subscribe_ua_rules' && original.uaTemplates?.length
+                    ? { ...f, hint: f.hint + ' 可用模板有 ' + original.uaTemplates.join('、') + '。' }
+                    : f}
                   value={values[f.key]}
                   original={original[f.key]}
-                  plans={plans}
                   onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))}
                 />
               ))}
@@ -217,7 +238,16 @@ export default function SettingsPage() {
   const { section: sectionKey = 'site' } = useParams();
   const navigate = useNavigate();
   const { data, loading, error, reload, setData } = useAsync(
-    (signal) => api.get<{ data: Record<string, Values> }>('/config/fetch', { signal }).then((r) => r.data),
+    (signal) => api.get<{ data: Record<string, Values> }>('/config/fetch', { signal }).then(({ data }) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('未收到有效的系统配置');
+      if (!data.subscribe_ua) return data;
+      // The read API groups these under subscribe_ua, but config/save accepts a flat settings patch.
+      return { ...data, subscribe: {
+        ...data.subscribe,
+        subscribe_ua_rules: data.subscribe_ua.rules ?? '',
+        uaTemplates: Array.isArray(data.subscribe_ua.templates) ? data.subscribe_ua.templates : [],
+      } };
+    }),
     [],
   );
   const fb = useFeedback();

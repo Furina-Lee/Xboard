@@ -14,10 +14,18 @@ class NoticeSave extends FormRequest
     public function rules()
     {
         return [
-            'title' => 'required',
-            'content' => 'required',
-            'img_url' => 'nullable|url',
-            'tags' => 'nullable|array'
+            'id' => 'nullable|integer|min:1',
+            'title' => 'required|string|max:255',
+            'content' => 'required|string',
+            'img_url' => 'nullable|url|max:255',
+            'tags' => ['nullable', 'array', function ($attribute, $value, $fail) {
+                if (strlen(json_encode($value)) > 255) {
+                    $fail('标签内容过长，请减少标签或缩短名称');
+                }
+            }],
+            'tags.*' => 'string',
+            'show' => 'sometimes|boolean',
+            'popup' => 'sometimes|nullable|boolean',
         ];
     }
 

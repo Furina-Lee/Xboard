@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Modal, useFeedback } from '../../components/feedback';
-import { Button, Field, Input, Select, Switch } from '../../components/ui';
+import { Button, Field, Input, OptionStatus, Select, Switch } from '../../components/ui';
 import { api } from '../../lib/api';
-import type { Plan } from '../../lib/types';
+import type { PlanCatalog } from '../../lib/catalog';
 
 export type BatchAction = 'extend' | 'add_traffic' | 'set_plan' | 'unban';
 
@@ -14,10 +14,12 @@ const TITLES: Record<BatchAction, string> = {
 };
 
 /** 用户批量修改：范围（已选/筛选结果/全部）由用户列表传入，与发邮件、封禁一致 */
-export function BatchUpdateModal({ action: initialAction, scopeText, body, plans, onClose, onDone }: {
-  action?: BatchAction; scopeText: string; body: Record<string, unknown>; plans: Pick<Plan, 'id' | 'name'>[]; onClose: () => void; onDone: () => void;
+export function BatchUpdateModal({ action: initialAction, scopeText, body, planQuery, onClose, onDone }: {
+  action?: BatchAction; scopeText: string; body: Record<string, unknown>; planQuery: PlanCatalog; onClose: () => void; onDone: () => void;
 }) {
   const fb = useFeedback();
+  const { plans } = planQuery;
+  const plansUnavailable = planQuery.loading || !!planQuery.error || !plans.length;
   const [action, setAction] = useState<BatchAction>(initialAction ?? 'extend');
   const [days, setDays] = useState('3');
   const [includeExpired, setIncludeExpired] = useState(false);
@@ -34,6 +36,7 @@ export function BatchUpdateModal({ action: initialAction, scopeText, body, plans
   };
 
   const submit = async () => {
+    if (busy) return;
     setError('');
     const payload: Record<string, unknown> = { ...body, action };
     if (action === 'extend') {
@@ -48,7 +51,7 @@ export function BatchUpdateModal({ action: initialAction, scopeText, body, plans
       payload.traffic_gb = n;
     }
     if (action === 'set_plan') {
-      if (!planId) return setError('请选择套餐');
+      if (plansUnavailable || !plans.some(p => String(p.id) === planId)) return setError('请选择套餐');
       payload.plan_id = Number(planId);
     }
     setBusy(true);
@@ -77,11 +80,11 @@ export function BatchUpdateModal({ action: initialAction, scopeText, body, plans
   };
 
   return (
-    <Modal open title={initialAction ? TITLES[action] : '批量管理'} subtitle={`${scopeText} · 已排除管理员和员工`} onClose={() => { if (!busy) onClose(); }} width={480}
+    <Modal submitting={busy} open title={initialAction ? TITLES[action] : '批量管理'} subtitle={`${scopeText} · 已排除管理员和员工`} onClose={onClose} width={480}
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
-          <Button variant="primary" loading={busy} onClick={submit}>预览影响人数</Button>
+          <Button variant="primary" loading={busy} disabled={action === 'set_plan' && plansUnavailable} onClick={submit}>预览影响人数</Button>
         </>
       }
     >
@@ -114,9 +117,11 @@ export function BatchUpdateModal({ action: initialAction, scopeText, body, plans
             </div>
           </>
         )}
+        {action === 'set_plan' && <OptionStatus label="套餐" query={planQuery} />}
+        {action === 'set_plan' && !planQuery.error && !planQuery.loading && !plans.length && <span className="muted">还没有可分配的套餐</span>}
         {action === 'set_plan' && (
           <Field label="新套餐" required hint="只改套餐和权限组，到期时间和流量保持不变，与单个编辑用户时一致。">
-            <Select value={planId} onChange={(e) => setPlanId(e.target.value)}>
+            <Select value={planId} disabled={plansUnavailable} onChange={(e) => setPlanId(e.target.value)}>
               <option value="">请选择</option>
               {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>

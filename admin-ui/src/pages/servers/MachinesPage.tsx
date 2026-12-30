@@ -5,7 +5,7 @@ import { useAsync } from '../../lib/hooks';
 import { copyText, formatBytes, formatDate, percent } from '../../lib/format';
 import { NODE_TYPES, type Machine } from '../../lib/types';
 import { DataTable, type Column } from '../../components/DataTable';
-import { Badge, Button, Card, Empty, Field, Input, KV, Menu, PageHeader, Progress, Segmented, Spinner, Switch, Textarea, type Tone } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, KV, LoadFailure, Menu, PageHeader, Progress, Segmented, Spinner, Switch, Textarea, type Tone } from '../../components/ui';
 import { Drawer, Modal, useFeedback } from '../../components/feedback';
 import { LineChart } from '../../components/LineChart';
 
@@ -76,13 +76,14 @@ function LoadBars({ m }: { m: Machine }) {
 /** 展示通信密钥和一键安装命令：新建机器后、或从菜单里查看时用 */
 function InstallModal({ machine, created, onClose }: { machine: { id: number; name: string }; created?: { token: string; install_command: string }; onClose: () => void }) {
   const fb = useFeedback();
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     async (signal) => {
-      if (created) return { token: created.token, command: created.install_command };
+      if (created?.token && created.install_command) return { token: created.token, command: created.install_command };
       const [t, c] = await Promise.all([
         api.get<{ data: { token: string } }>('/server/machine/getToken', { params: { id: machine.id }, signal }),
         api.get<{ data: { command: string } }>('/server/machine/installCommand', { params: { id: machine.id }, signal }),
       ]);
+      if (!t.data?.token || !c.data?.command) throw new Error('服务器安装信息不完整');
       return { token: t.data.token, command: c.data.command };
     },
     [machine.id],
@@ -92,7 +93,7 @@ function InstallModal({ machine, created, onClose }: { machine: { id: number; na
     <Modal open title={created ? '服务器已添加' : '安装命令'} subtitle={`${machine.name}：在服务器上以 root 运行下面的命令即可接入`} onClose={onClose} width={620}
       footer={<Button variant="primary" onClick={onClose}>完成</Button>}
     >
-      {loading || !data ? <Spinner /> : (
+      {loading ? <Spinner /> : error || !data ? <LoadFailure title="安装命令加载失败" error={error} onRetry={reload} /> : (
         <div className="stack" style={{ gap: 16 }}>
           <Field label="一键安装命令">
             <div className="code-block">
@@ -120,6 +121,7 @@ function MachineModal({ machine, onClose, onSaved }: { machine: Machine | null; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submit = async () => {
+    if (busy) return;
     if (!name.trim()) return setError('请填写名称');
     setBusy(true);
     setError('');
@@ -135,8 +137,8 @@ function MachineModal({ machine, onClose, onSaved }: { machine: Machine | null; 
     }
   };
   return (
-    <Modal open title={machine ? '编辑服务器' : '添加服务器'} subtitle="一台服务器上可以运行多个节点，由节点程序统一上报负载" onClose={onClose} width={480}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{machine ? '保存' : '添加'}</Button></>}
+    <Modal submitting={busy} open title={machine ? '编辑服务器' : '添加服务器'} subtitle="一台服务器上可以运行多个节点，由节点程序统一上报负载" onClose={onClose} width={480}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{machine ? '保存' : '添加'}</Button></>}
     >
       <form className="stack" style={{ gap: 14 }} onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="名称" required>
@@ -187,7 +189,7 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
           machine.notes ? ['备注', machine.notes] : null,
         ]} />
         <Card title="负载趋势" extra={<Segmented size="sm" value={hours} onChange={setHours} options={[{ value: 1, label: '1 小时' }, { value: 6, label: '6 小时' }, { value: 24, label: '24 小时' }]} />}>
-          {history.loading ? <Spinner /> : pts.length < 2 ? <Empty title="暂无负载记录" description="服务器接入后会每分钟上报一次" /> : (
+          {history.loading ? <Spinner /> : history.error ? <LoadFailure title="负载趋势加载失败" error={history.error} onRetry={history.reload} /> : pts.length < 2 ? <Empty title="暂无负载记录" description="服务器接入后会每分钟上报一次" /> : (
             <>
               <div className="chart-legend">
                 {series.map((s) => <span key={s.name}><span className="legend-dot" style={{ background: s.color }} />{s.name}</span>)}
@@ -196,8 +198,8 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
             </>
           )}
         </Card>
-        <Card title={`运行的节点（${nodes.data?.length ?? 0}）`} padded={false}>
-          {nodes.loading ? <Spinner /> : !nodes.data?.length ? <Empty title="还没有节点" description="在节点管理里把节点绑定到这台服务器" icon={<Network size={22} />} /> : (
+        <Card title={nodes.loading || nodes.error ? '运行的节点' : `运行的节点（${nodes.data?.length ?? 0}）`} padded={false}>
+          {nodes.loading ? <Spinner /> : nodes.error ? <LoadFailure title="绑定节点加载失败" error={nodes.error} onRetry={nodes.reload} /> : !nodes.data?.length ? <Empty title="还没有节点" description="在节点管理里把节点绑定到这台服务器" icon={<Network size={22} />} /> : (
             <ul className="plain-list">
               {nodes.data.map((n) => {
                 const t = NODE_TYPES.find((x) => x.value === n.type);
@@ -222,7 +224,7 @@ function MachineDrawer({ machine, onClose }: { machine: Machine; onClose: () => 
 
 export default function MachinesPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: Machine[] }>('/server/machine/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error: listError, reload } = useAsync((signal) => api.get<{ data: Machine[] }>('/server/machine/fetch', { signal }).then((r) => r.data), []);
   const [editing, setEditing] = useState<Machine | 'new' | null>(null);
   const [install, setInstall] = useState<{ machine: { id: number; name: string }; created?: { token: string; install_command: string } } | null>(null);
   const [detail, setDetail] = useState<Machine | null>(null);
@@ -332,6 +334,8 @@ export default function MachinesPage() {
           rows={rows}
           rowKey={(m) => m.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           onRowClick={setDetail}
           empty={<Empty title={q || state !== 'all' ? '没有符合条件的服务器' : '还没有接入服务器'} description={q || state !== 'all' ? undefined : '也可以不接入服务器，单独对接每个节点'} icon={<Server size={22} />} />}
         />

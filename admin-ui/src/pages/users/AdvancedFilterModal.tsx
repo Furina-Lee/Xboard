@@ -1,14 +1,24 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Modal } from '../../components/feedback';
-import { Button, Input, Select } from '../../components/ui';
-import type { Plan } from '../../lib/types';
-import { ADV_FIELDS, OP_LABEL, type AdvCondition } from './filters';
+import { Button, Input, OptionStatus, Select } from '../../components/ui';
+import type { PlanCatalog } from '../../lib/catalog';
+import { ADV_FIELDS, OP_LABEL, readConditions, type AdvCondition } from './filters';
 
-export function AdvancedFilterModal({ initial, plans, onClose, onApply }: { initial: AdvCondition[]; plans: Plan[]; onClose: () => void; onApply: (c: AdvCondition[]) => void }) {
+export function AdvancedFilterModal({ initial, planQuery, onClose, onApply }: { initial: AdvCondition[]; planQuery: PlanCatalog; onClose: () => void; onApply: (c: AdvCondition[]) => void }) {
   const [rows, setRows] = useState<AdvCondition[]>(initial.length ? initial : [{ field: 'email', op: 'contains', value: '' }]);
+  const [invalid, setInvalid] = useState(false);
+  const { plans } = planQuery;
+  const usesPlan = rows.some(r => r.field === 'plan_id');
+  const apply = () => {
+    // Use the same validation for the form and for a bookmarked filter.
+    const conditions = readConditions(JSON.stringify(rows));
+    if (!conditions) return setInvalid(true);
+    onApply(conditions);
+  };
 
   const update = (i: number, patch: Partial<AdvCondition>) => {
+    setInvalid(false);
     setRows((rs) =>
       rs.map((r, j) => {
         if (j !== i) return r;
@@ -28,8 +38,9 @@ export function AdvancedFilterModal({ initial, plans, onClose, onApply }: { init
     switch (f.type) {
       case 'plan':
         return (
-          <Select value={r.value} onChange={(e) => update(i, { value: e.target.value })} aria-label="值">
+          <Select value={r.value} disabled={planQuery.loading || !!planQuery.error} onChange={(e) => update(i, { value: e.target.value })} aria-label="值">
             <option value="">选择套餐</option>
+            {r.value && !plans.some(p => String(p.id) === r.value) && <option value={r.value}>套餐 #{r.value}</option>}
             {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </Select>
         );
@@ -70,11 +81,13 @@ export function AdvancedFilterModal({ initial, plans, onClose, onApply }: { init
           <Button variant="ghost" onClick={() => onApply([])}>清除全部条件</Button>
           <span className="grow" />
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={() => onApply(rows.filter((r) => r.value !== ''))}>应用筛选</Button>
+          <Button variant="primary" onClick={apply}>应用筛选</Button>
         </>
       }
     >
       <div className="stack" style={{ gap: 10 }}>
+        {usesPlan && <OptionStatus label="套餐" query={planQuery} />}
+        {invalid && <div className="form-error" role="alert">请补全筛选条件或删除无效行。</div>}
         {rows.map((r, i) => {
           const f = ADV_FIELDS.find((x) => x.id === r.field)!;
           return (
@@ -86,7 +99,7 @@ export function AdvancedFilterModal({ initial, plans, onClose, onApply }: { init
                 {f.ops.map((o) => <option key={o} value={o}>{OP_LABEL[o]}</option>)}
               </Select>
               <div className="grow" style={{ minWidth: 160 }}>{valueInput(r, i)}</div>
-              <button className="icon-btn" aria-label="删除条件" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
+              <button className="icon-btn" aria-label="删除条件" onClick={() => { setInvalid(false); setRows((rs) => rs.filter((_, j) => j !== i)); }}>
                 <Trash2 size={16} />
               </button>
             </div>

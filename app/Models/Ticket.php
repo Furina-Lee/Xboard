@@ -19,7 +19,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $created_at
  * @property int $updated_at
  * 
- * @property-read User $user 关联的用户
+ * @property-read User|null $user 用户被删除后可能为空
  * @property-read \Illuminate\Database\Eloquent\Collection<int, TicketMessage> $messages 关联的工单消息
  */
 class Ticket extends Model

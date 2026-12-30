@@ -10,6 +10,7 @@ use App\Models\CommissionLog;
 use App\Models\InviteCode;
 use App\Models\Order;
 use App\Models\User;
+use App\Support\CommissionCalculator;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
 
@@ -44,19 +45,19 @@ class InviteController extends Controller
 
     public function fetch(Request $request)
     {
-        $commission_rate = admin_setting('invite_commission', 10);
         $user = User::find($request->user()->id)
                 ->load(['codes' => fn($query) => $query->where('status', 0)]);
-        if ($user->commission_rate) {
-            $commission_rate = $user->commission_rate;
-        }
-        $uncheck_commission_balance = (int)Order::where('status', 3)
+        $commission_rate = CommissionCalculator::rateFor($user);
+        $pending = Order::where('status', Order::STATUS_COMPLETED)
             ->where('commission_status', 0)
             ->where('invite_user_id', $user->id)
-            ->sum('commission_balance');
-        if (admin_setting('commission_distribution_enable', 0)) {
-            $uncheck_commission_balance = $uncheck_commission_balance * (admin_setting('commission_distribution_l1') / 100);
-        }
+            ->where('commission_balance', '>', 0);
+        $firstLevel = CommissionCalculator::levels()[0];
+        // 与实际发放一致，按每笔订单取整后再汇总。
+        $uncheck_commission_balance = $firstLevel === 10000
+            ? (int) $pending->sum('commission_balance')
+            : $pending->toBase()->select('commission_balance')->cursor()
+                ->sum(static fn ($row) => CommissionCalculator::amount((int) $row->commission_balance, $firstLevel));
         $stat = [
             //已注册用户数
             (int)User::where('invite_user_id', $user->id)->count(),

@@ -14,8 +14,9 @@ class OrderUpdate extends FormRequest
     public function rules()
     {
         return [
+            'trade_no' => 'required|string',
             'status' => 'in:0,1,2,3',
-            'commission_status' => 'in:0,1,3'
+            'commission_status' => 'required|integer|in:0,1,3'
         ];
     }
 

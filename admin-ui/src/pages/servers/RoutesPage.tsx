@@ -26,6 +26,7 @@ function RouteModal({ route, onClose, onSaved }: { route: ServerRoute | null; on
   const lines = match.split('\n').map((s) => s.trim()).filter(Boolean);
 
   const submit = async () => {
+    if (busy) return;
     setError('');
     if (!remarks.trim()) return setError('请填写备注');
     if (!lines.length) return setError('请至少填写一条匹配规则');
@@ -50,8 +51,8 @@ function RouteModal({ route, onClose, onSaved }: { route: ServerRoute | null; on
   };
 
   return (
-    <Modal open title={route ? '编辑路由' : '添加路由'} subtitle="在节点上按域名或 IP 规则分流" onClose={onClose} width={560}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{route ? '保存' : '添加'}</Button></>}
+    <Modal submitting={busy} open title={route ? '编辑路由' : '添加路由'} subtitle="在节点上按域名或 IP 规则分流" onClose={onClose} width={560}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{route ? '保存' : '添加'}</Button></>}
     >
       <div className="stack" style={{ gap: 16 }}>
         <Field label="备注" required>
@@ -76,7 +77,7 @@ function RouteModal({ route, onClose, onSaved }: { route: ServerRoute | null; on
 
 export default function RoutesPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: ServerRoute[] }>('/server/route/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error: listError, reload } = useAsync((signal) => api.get<{ data: ServerRoute[] }>('/server/route/fetch', { signal }).then((r) => r.data), []);
   const [editing, setEditing] = useState<ServerRoute | 'new' | null>(null);
   const [q, setQ] = useState('');
   const rows = useMemo(() => {
@@ -169,6 +170,8 @@ export default function RoutesPage() {
           rows={rows}
           rowKey={(r) => r.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           onRowClick={(r) => setEditing(r)}
           empty={<Empty title={q ? '没有匹配的路由' : '还没有路由'} description={q ? undefined : '不配置路由时，节点按默认规则直连出站'} icon={<RouteIcon size={22} />} />}
         />

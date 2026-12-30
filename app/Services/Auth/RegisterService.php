@@ -15,6 +15,7 @@ use App\Utils\Helper;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class RegisterService
 {
@@ -115,6 +116,7 @@ class RegisterService
     {
         $inviteCodeModel = InviteCode::where('code', $inviteCode)
             ->where('status', InviteCode::STATUS_UNUSED)
+            ->lockForUpdate()
             ->first();
 
         if (!$inviteCodeModel) {
@@ -126,7 +128,9 @@ class RegisterService
 
         if (!(int) admin_setting('invite_never_expire', 0)) {
             $inviteCodeModel->status = InviteCode::STATUS_USED;
-            $inviteCodeModel->save();
+            if (!$inviteCodeModel->save()) {
+                throw new ApiException(__('Register failed'), 500);
+            }
         }
 
         return $inviteCodeModel->user_id;
@@ -154,29 +158,28 @@ class RegisterService
         $password = $request->input('password');
         $inviteCode = $request->input('invite_code');
 
-        // 处理邀请码获取邀请人ID
-        $inviteUserId = null;
-        if ($inviteCode) {
-            $inviteUserId = $this->handleInviteCode($inviteCode);
-        }
-
-        // 创建用户
+        // Prepare the user before taking a lock on a single-use invitation.
         $userService = app(UserService::class);
         $user = $userService->createUser([
             'email' => $email,
             'password' => $password,
-            'invite_user_id' => $inviteUserId,
         ]);
 
         if (filter_var($request->ip(), FILTER_VALIDATE_IP)) {
             $user->register_ip = $request->ip();
         }
 
-        // The unique index is the final guard against concurrent registrations.
+        // Commit the invitation and user together. A failed insert must be
+        // rolled back before checking the existing account on PostgreSQL.
         try {
-            if (!$user->save()) {
-                return [false, [500, __('Register failed')]];
-            }
+            DB::transaction(function () use ($user, $inviteCode) {
+                if ($inviteCode) {
+                    $user->invite_user_id = $this->handleInviteCode($inviteCode);
+                }
+                if (!$user->save()) {
+                    throw new ApiException(__('Register failed'), 500);
+                }
+            });
         } catch (UniqueConstraintViolationException $exception) {
             if (User::byEmail($email)->exists()) {
                 return [false, [400201, __('Email already exists')]];

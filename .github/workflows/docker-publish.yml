@@ -19,6 +19,11 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: admin-ui/package-lock.json
       - name: Build isolated PHPUnit environment
         run: docker build -f .docker/test/Dockerfile -t xboard-tests .
       - name: Check legacy admin and checkout assets
@@ -33,6 +38,19 @@ jobs:
           node --test tests/JavaScript/*.test.mjs
       - name: Check all tests including EPay, orders, MX, subscriptions and admin operations
         run: docker run --rm --network none xboard-tests
+      - name: Exercise the packaged admin and user pages on desktop and mobile
+        working-directory: admin-ui
+        timeout-minutes: 15
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run lint
+          if command -v google-chrome >/dev/null 2>&1; then
+            export CHROMIUM_PATH="$(command -v google-chrome)"
+          else
+            node node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium
+          fi
+          npm run test:e2e -- --workers=2 --reporter=list
 
   publish:
     needs: subscription-tests

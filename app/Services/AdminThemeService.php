@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Setting;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -80,9 +82,17 @@ class AdminThemeService
         $theme = Validator::make($data, $rules)->validate();
         $id = $theme['id'];
 
-        Cache::store('redis')->lock('admin-theme-upload', 10)->block(3, function () use ($id, $theme) {
-            $saved = $this->uploaded();
-            if (in_array($id, $this->ids(), true)) {
+        $store = Cache::store('redis')->getStore();
+        if (!$store instanceof LockProvider) {
+            throw ValidationException::withMessages(['theme' => '当前缓存配置不支持并发上传保护，请检查缓存服务。']);
+        }
+        $store->lock('admin-theme-upload', 10)->block(3, function () use ($id, $theme) {
+            // The request-scoped settings snapshot may predate another editor acquiring the lock.
+            $saved = Setting::where('name', 'admin_theme_uploads')->first()?->getContentValue() ?? [];
+            if (!is_array($saved)) {
+                throw ValidationException::withMessages(['theme' => '已保存的配色数据格式异常，未覆盖原有配色。']);
+            }
+            if ($id === 'default' || isset($this->builtin()[$id]) || array_key_exists($id, $saved)) {
                 throw ValidationException::withMessages(['theme' => '该主题 ID 已存在，请换一个名称。']);
             }
             if (count($saved) >= 20) {

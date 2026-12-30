@@ -51,14 +51,14 @@ class TicketController extends Controller
      */
     private function fetchTicketById(Request $request)
     {
-        $ticket = Ticket::with('messages', 'user')->find($request->input('id'));
+        $ticket = Ticket::with(['messages' => fn ($query) => $query->orderBy('id'), 'user'])->find($request->input('id'));
 
         if (!$ticket) {
             return $this->fail([400202, '工单不存在']);
         }
         $ticket->messages->each(fn($msg) => $msg->setRelation('ticket', $ticket));
         $result = $ticket->toArray();
-        $result['user'] = UserController::transformUserData($ticket->user);
+        $result['user'] = $ticket->user ? UserController::transformUserData($ticket->user) : null;
 
         return $this->success($result);
     }
@@ -71,11 +71,11 @@ class TicketController extends Controller
     private function fetchTickets(Request $request)
     {
         $ticketModel = Ticket::with('user')
-            ->when($request->has('status'), function ($query) use ($request) {
-                $query->where('status', $request->input('status'));
+            ->when($request->filled('status'), function ($query) use ($request) {
+                $query->whereIn('status', $request->array('status'));
             })
-            ->when($request->has('reply_status'), function ($query) use ($request) {
-                $query->whereIn('reply_status', $request->input('reply_status'));
+            ->when($request->filled('reply_status'), function ($query) use ($request) {
+                $query->whereIn('reply_status', $request->array('reply_status'));
             })
             ->when($request->filled('email'), function ($query) use ($request) {
                 $query->whereHas('user', function ($q) use ($request) {
@@ -86,6 +86,7 @@ class TicketController extends Controller
         $this->applyFiltersAndSorts($request, $ticketModel);
         $tickets = $ticketModel
             ->latest('updated_at')
+            ->latest('id')
             ->paginate(
                 perPage: $request->integer('pageSize', 10),
                 page: $request->integer('current', 1)
@@ -94,7 +95,7 @@ class TicketController extends Controller
         // 获取items然后映射转换
         $items = collect($tickets->items())->map(function ($ticket) {
             $ticketData = $ticket->toArray();
-            $ticketData['user'] = UserController::transformUserData($ticket->user);
+            $ticketData['user'] = $ticket->user ? UserController::transformUserData($ticket->user) : null;
             return $ticketData;
         })->all();
 

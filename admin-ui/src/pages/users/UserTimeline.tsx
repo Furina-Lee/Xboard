@@ -4,7 +4,7 @@ import { Gift, Coins, Mail, MessageSquare, Receipt, RotateCcw, ShieldUser, UserP
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { formatDate, formatRelative } from '../../lib/format';
-import { Empty, Segmented, Spinner } from '../../components/ui';
+import { Empty, LoadFailure, Segmented, Spinner } from '../../components/ui';
 
 export interface TimelineEvent { type: string; at: number; title: string; detail: string; tone: string; ref: string | null }
 
@@ -35,7 +35,7 @@ function dayLabel(ts: number) {
 export function UserTimeline({ userId }: { userId: number }) {
   const navigate = useNavigate();
   const [filter, setFilter] = useState<Filter>('all');
-  const { data, loading } = useAsync((signal) => api.get<{ data: TimelineEvent[] }>('/user/timeline', { params: { id: userId }, signal }).then((r) => r.data), [userId]);
+  const { data, loading, error, reload } = useAsync((signal) => api.get<{ data: TimelineEvent[] }>('/user/timeline', { params: { id: userId }, signal }).then((r) => r.data), [userId]);
 
   const groups = useMemo(() => {
     const list = (data ?? []).filter((e) => filter === 'all' || e.type === filter || (filter === 'other' && !['order', 'ticket', 'admin'].includes(e.type)));
@@ -53,7 +53,8 @@ export function UserTimeline({ userId }: { userId: number }) {
     else if (e.type === 'ticket' && e.ref) navigate(`/tickets?id=${e.ref}`);
   };
 
-  if (!data) return loading ? <Spinner /> : <Empty title="时间线加载失败" />;
+  if (loading) return <Spinner />;
+  if (error || !data) return <LoadFailure title="时间线加载失败" error={error} onRetry={reload} />;
   return (
     <div className="timeline-wrap">
       <Segmented size="sm" value={filter} onChange={setFilter} options={[

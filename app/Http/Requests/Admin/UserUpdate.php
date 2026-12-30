@@ -19,8 +19,9 @@ class UserUpdate extends FormRequest
         $rules = [
             'id' => 'required|integer',
             'email' => 'email:strict|max:64',
+            'invite_user_email' => 'nullable|email:strict|max:64',
             'password' => 'nullable|min:8',
-            'transfer_enable' => 'numeric',
+            'transfer_enable' => 'integer|min:0',
             'expired_at' => 'nullable|integer',
             'banned' => 'bool',
             'plan_id' => 'nullable|integer',
@@ -28,14 +29,14 @@ class UserUpdate extends FormRequest
             'discount' => 'nullable|integer|min:0|max:100',
             'is_admin' => 'boolean',
             'is_staff' => 'boolean',
-            'u' => 'integer',
-            'd' => 'integer',
-            'balance' => 'numeric',
-            'commission_type' => 'integer',
-            'commission_balance' => 'numeric',
+            'u' => 'integer|min:0',
+            'd' => 'integer|min:0',
+            'balance' => 'bail|numeric|between:-21474836.48,21474836.47|decimal:0,2',
+            'commission_type' => 'integer|in:0,1,2',
+            'commission_balance' => 'bail|numeric|between:-21474836.48,21474836.47|decimal:0,2',
             'remarks' => 'nullable',
-            'speed_limit' => 'nullable|integer',
-            'device_limit' => 'nullable|integer'
+            'speed_limit' => 'nullable|integer|min:0|max:2147483647',
+            'device_limit' => 'nullable|integer|min:0|max:2147483647'
         ];
 
         return HookManager::filter('admin.user.update.rules', $rules, $this);
@@ -46,7 +47,8 @@ class UserUpdate extends FormRequest
         $messages = [
             'email.required' => '邮箱不能为空',
             'email.email' => '邮箱格式不正确',
-            'transfer_enable.numeric' => '流量格式不正确',
+            'invite_user_email.email' => '邀请人邮箱格式不正确',
+            'transfer_enable.integer' => '流量格式不正确',
             'expired_at.integer' => '到期时间格式不正确',
             'banned.in' => '是否封禁格式不正确',
             'is_admin.required' => '是否管理员不能为空',
@@ -64,8 +66,10 @@ class UserUpdate extends FormRequest
             'discount.max' => '专属折扣比例最大为100',
             'u.integer' => '上行流量格式不正确',
             'd.integer' => '下行流量格式不正确',
-            'balance.integer' => '余额格式不正确',
-            'commission_balance.integer' => '佣金格式不正确',
+            'balance.numeric' => '余额格式不正确',
+            'commission_balance.numeric' => '佣金格式不正确',
+            'balance.decimal' => '余额最多保留两位小数',
+            'commission_balance.decimal' => '佣金最多保留两位小数',
             'password.min' => '密码长度最小8位',
             'speed_limit.integer' => '限速格式不正确',
             'device_limit.integer' => '设备数量格式不正确'

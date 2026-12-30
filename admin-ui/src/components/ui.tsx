@@ -302,6 +302,30 @@ export function Empty({ title = '暂无数据', description, action, icon }: { t
   );
 }
 
+/** 表单内辅助选项读取失败时保留已填内容，就地重试。 */
+export function OptionStatus({ label, query }: { label: string; query: { loading: boolean; error: unknown; reload: () => void } }) {
+  if (query.loading) return <div className="field-full muted small" role="status">正在加载{label}…</div>;
+  if (!query.error) return null;
+  return (
+    <div className="field-full row" role="alert">
+      <span className="form-error">{label}加载失败</span>
+      <Button type="button" size="sm" onClick={query.reload}>重新加载{label}</Button>
+    </div>
+  );
+}
+
+export function LoadFailure({ title = '数据加载失败', error, onRetry }: { title?: string; error: unknown; onRetry?: () => void }) {
+  return (
+    <div role="alert">
+      <Empty
+        title={title}
+        description={error instanceof Error ? error.message : '请稍后重试'}
+        action={onRetry && <Button onClick={onRetry}>重新加载</Button>}
+      />
+    </div>
+  );
+}
+
 export function Progress({ value, tone }: { value: number; tone?: Tone }) {
   const pct = Math.min(100, Math.max(0, value));
   const t = tone ?? (value >= 90 ? 'danger' : value >= 70 ? 'warning' : 'accent');
@@ -359,7 +383,7 @@ export interface MenuItem {
   hidden?: boolean;
 }
 
-export function Menu({ items, trigger, align = 'end', label = '更多操作', triggerClassName }: { items: MenuItem[]; trigger?: ReactNode; align?: 'start' | 'end'; label?: string; triggerClassName?: string }) {
+export function Menu({ items, disabled, trigger, align = 'end', label = '更多操作', triggerClassName }: { items: MenuItem[]; disabled?: boolean; trigger?: ReactNode; align?: 'start' | 'end'; label?: string; triggerClassName?: string }) {
   const [open, setOpen] = useState(false);
   // 手机上改成从底部弹出的动作面板：按钮大、不会被滚动关掉、返回键可关闭
   const [sheet, setSheet] = useState(false);
@@ -426,6 +450,7 @@ export function Menu({ items, trigger, align = 'end', label = '更多操作', tr
     <>
       <button
         ref={btnRef}
+        disabled={disabled}
         type="button"
         className={triggerClassName ?? (trigger ? 'menu-trigger' : 'icon-btn')}
         aria-haspopup="menu"

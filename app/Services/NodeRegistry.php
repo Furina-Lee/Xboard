@@ -18,8 +18,11 @@ class NodeRegistry
 
     public static function add(int $nodeId, TcpConnection $conn): void
     {
-        if (isset(self::$connections[$nodeId]) && self::$connections[$nodeId] !== $conn) {
-            self::$connections[$nodeId]->close();
+        $previous = self::$connections[$nodeId] ?? null;
+        if ($previous && $previous !== $conn && !isset($previous->machineId)) {
+            // A standalone node is replaced as a whole. Machines share a socket
+            // across nodes, and addMachine already handles machine reconnects.
+            $previous->close();
         }
         self::$connections[$nodeId] = $conn;
     }
@@ -91,27 +94,38 @@ class NodeRegistry
     /**
      * Update in-memory registry when a machine's node set changes.
      * Called from the WS process when a sync.nodes event is dispatched.
+     *
+     * @return array{added: list<int>, removed: list<int>}
      */
-    public static function refreshMachineNodes(int $machineId, array $newNodeIds): void
+    public static function refreshMachineNodes(int $machineId, array $newNodeIds): array
     {
+        $changes = ['added' => [], 'removed' => []];
         $conn = self::getMachine($machineId);
         if (!$conn) {
-            return;
+            return $changes;
         }
 
         $oldNodeIds = $conn->machineNodeIds ?? [];
 
         // Remove nodes no longer on this machine
         foreach (array_diff($oldNodeIds, $newNodeIds) as $removedId) {
-            self::remove($removedId, $conn);
+            // A move can announce its destination first. That owner's heartbeat must survive.
+            if (self::get($removedId) === $conn) {
+                self::remove($removedId, $conn);
+                $changes['removed'][] = $removedId;
+            }
         }
 
         // Add newly assigned nodes (via add() to close any stale standalone connection)
         foreach ($newNodeIds as $nodeId) {
-            self::add($nodeId, $conn);
+            if (self::get($nodeId) !== $conn) {
+                self::add($nodeId, $conn);
+                $changes['added'][] = $nodeId;
+            }
         }
 
         $conn->machineNodeIds = $newNodeIds;
+        return $changes;
     }
 
     public static function sendMachine(int $machineId, string $event, array $data): bool

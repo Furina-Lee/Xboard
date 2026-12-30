@@ -6,6 +6,7 @@ use App\Support\SecretFields;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ConfigSave;
 use App\Services\SubscriptionUserAgents;
+use App\Models\Plan;
 use App\Models\SubscribeTemplate;
 use App\Services\LoonTemplate;
 use App\Services\MailService;
@@ -14,6 +15,8 @@ use App\Services\TelegramService;
 use App\Services\ThemeService;
 use App\Utils\Dict;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class ConfigController extends Controller
 {
@@ -30,11 +33,7 @@ class ConfigController extends Controller
 
     public function getThemeTemplate()
     {
-        $path = public_path('theme/');
-        $files = array_map(function ($item) use ($path) {
-            return str_replace($path, '', $item);
-        }, glob($path . '*'));
-        return $this->success($files);
+        return $this->success(array_keys(app(ThemeService::class)->getList()));
     }
 
     public function testSendMail(Request $request)
@@ -46,7 +45,7 @@ class ConfigController extends Controller
             'template_value' => [
                 'name' => admin_setting('app_name', 'XBoard'),
                 'content' => 'This is xboard test email',
-                'url' => admin_setting('app_url')
+                'url' => url('/')
             ]
         ]);
         return response([
@@ -127,7 +126,7 @@ class ConfigController extends Controller
                 'app_url' => admin_setting('app_url'),
                 'subscribe_url' => admin_setting('subscribe_url'),
                 'try_out_plan_id' => (int) admin_setting('try_out_plan_id', 0),
-                'try_out_hour' => (int) admin_setting('try_out_hour', 1),
+                'try_out_hour' => (float) admin_setting('try_out_hour', 1),
                 'tos_url' => admin_setting('tos_url'),
                 'currency' => admin_setting('currency', 'CNY'),
                 'currency_symbol' => admin_setting('currency_symbol', '¥'),
@@ -248,24 +247,41 @@ class ConfigController extends Controller
             'subscribe_template_loon' => 'loon',
         ];
 
+        $settings = [];
+        $templates = [];
         foreach ($data as $k => $v) {
             if (in_array($k, SecretFields::SETTINGS, true) && ($v === SecretFields::MASK || blank($v))) {
                 continue;
             }
             if (isset($templateKeys[$k])) {
-                SubscribeTemplate::setContent($templateKeys[$k], $v);
+                $templates[$templateKeys[$k]] = $v;
                 continue;
             }
-            if ($k == 'frontend_theme') {
-                $themeService = app(ThemeService::class);
-                $themeService->switch($v);
+            if ($k === 'frontend_theme') {
+                continue;
             }
             if (in_array($k, ['node_installer_url', 'node_installer_version', 'node_installer_instance'], true)) {
                 // Preserve versions as strings through the settings layer's JSON decoding.
                 $v = ['value' => $v];
             }
-            admin_setting([$k => $v]);
+            $settings[$k] = $v;
         }
+
+        DB::transaction(static function () use ($settings, $templates, $data) {
+            $trial = (int) ($settings['try_out_plan_id'] ?? 0);
+            if ($trial > 0 && !Plan::sharedLock()->find($trial)) {
+                throw ValidationException::withMessages(['try_out_plan_id' => '试用套餐不存在，请重新选择']);
+            }
+            if ($settings) {
+                admin_setting($settings);
+            }
+            foreach ($templates as $name => $contents) {
+                SubscribeTemplate::setContent($name, $contents);
+            }
+            if (array_key_exists('frontend_theme', $data)) {
+                app(ThemeService::class)->switch(filled($data['frontend_theme']) ? $data['frontend_theme'] : ThemeService::DEFAULT_THEME);
+            }
+        });
 
         return $this->success(true);
     }

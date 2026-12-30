@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownUp, CloudOff, Gauge, Network, RefreshCw, Users, Wifi } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import { formatBytes, formatRelative } from '../../lib/format';
-import { Badge, Button, Card, Empty, PageHeader, Progress, Segmented, Spinner } from '../../components/ui';
+import { formatBytes, formatRelative, trafficUsed } from '../../lib/format';
+import { Badge, Button, Card, Empty, LoadFailure, PageHeader, Progress, Segmented, Spinner } from '../../components/ui';
 import { DataTable, type Column } from '../../components/DataTable';
 import { LineChart } from '../../components/LineChart';
 
@@ -14,13 +14,13 @@ interface TrendNode {
   traffic_today: number; traffic_7d: number; traffic_month: number; traffic_14d: number[];
   u: number; d: number; transfer_enable: number;
 }
-interface Trend { hour_start: number; day_start: number; nodes: TrendNode[] }
+interface Trend { hour_start: number; day_start: number; day_labels?: string[]; nodes: TrendNode[] }
 
 type Sort = 'traffic' | 'online' | 'offline';
 
 function hourLabels(start: number) {
   return Array.from({ length: 24 }, (_, i) => {
-    const d = new Date((start + i * 3600) * 1000);
+    const d = new Date((Number(start) + i * 3600) * 1000);
     return `${String(d.getHours()).padStart(2, '0')}:00`;
   });
 }
@@ -66,7 +66,14 @@ export default function ServerTrendPage() {
   const [sort, setSort] = useState<Sort>('traffic');
   const { data, loading, error, reload } = useAsync((signal) => api.get<{ data: Trend }>('/server/trend/overview', { signal }), []);
   const t = data?.data;
-  const nodes = useMemo(() => (t?.nodes ?? []).filter((n) => n.enabled), [t]);
+  const nodes = useMemo(() => (Array.isArray(t?.nodes) ? t.nodes : [])
+    .filter((n) => Number(n?.enabled) > 0)
+    .map((n) => ({
+      ...n, is_online: Number(n.is_online), parent_id: Number(n.parent_id) || null,
+      online: Number(n.online || 0), traffic_today: Number(n.traffic_today || 0), traffic_month: Number(n.traffic_month || 0),
+      online_24h: Array.from({ length: 24 }, (_, i) => n.online_24h?.[i] == null ? null : Number(n.online_24h[i])),
+      traffic_14d: Array.from({ length: 14 }, (_, i) => Number(n.traffic_14d?.[i] ?? 0)),
+    })), [t]);
   const parents = nodes.filter((n) => !n.parent_id);
 
   const rows = useMemo(() => {
@@ -82,13 +89,13 @@ export default function ServerTrendPage() {
   const todayTotal = nodes.reduce((a, n) => a + n.traffic_today, 0);
   const monthTotal = nodes.reduce((a, n) => a + n.traffic_month, 0);
   const daily = Array.from({ length: 14 }, (_, i) => nodes.reduce((a, n) => a + (n.traffic_14d[i] ?? 0), 0));
-  const dayLabels = Array.from({ length: 14 }, (_, i) => {
-    const d = new Date(((t?.day_start ?? 0) + i * 86400) * 1000);
+  const dayLabels = t?.day_labels?.length === 14 ? t.day_labels : Array.from({ length: 14 }, (_, i) => {
+    const d = new Date((Number(t?.day_start ?? 0) + i * 86400) * 1000);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
   const offlineNow = parents.filter((n) => n.last_check_at && !n.is_online);
   const worst = [...parents].sort((a, b) => b.offline_minutes_7d - a.offline_minutes_7d)[0];
-  const nearLimit = nodes.filter((n) => n.transfer_enable > 0 && (n.u + n.d) / n.transfer_enable >= 0.9);
+  const nearLimit = nodes.filter((n) => n.transfer_enable > 0 && trafficUsed(n) / n.transfer_enable >= 0.9);
 
   const columns: Column<TrendNode>[] = [
     {
@@ -114,9 +121,10 @@ export default function ServerTrendPage() {
     { key: 'month', title: '7 天 / 本月', align: 'right', hideOnMobile: true, render: (n) => <span className="stack" style={{ gap: 2, alignItems: 'flex-end' }}><span className="num">{formatBytes(n.traffic_7d)}</span><span className="cell-sub num">{formatBytes(n.traffic_month)}</span></span> },
     {
       key: 'limit', title: '流量上限', render: (n) => {
-        if (!n.transfer_enable) return <span className="muted small">不限</span>;
-        const p = ((n.u + n.d) / n.transfer_enable) * 100;
-        return <span className="limit-cell"><Progress value={p} /><span className="cell-sub num">{formatBytes(n.u + n.d, 1)} / {formatBytes(n.transfer_enable, 0)} · {p.toFixed(0)}%</span></span>;
+        if (!Number(n.transfer_enable)) return <span className="muted small">不限</span>;
+        const used = trafficUsed(n);
+        const p = (used / n.transfer_enable) * 100;
+        return <span className="limit-cell"><Progress value={p} /><span className="cell-sub num">{formatBytes(used, 1)} / {formatBytes(n.transfer_enable, 0)} · {p.toFixed(0)}%</span></span>;
       },
     },
   ];
@@ -128,7 +136,7 @@ export default function ServerTrendPage() {
         description="在线人数每 5 分钟采样一次，掉线时长按采样时节点是否在线估算；流量来自每日节点流量统计。数据有 1 分钟缓存。"
         actions={<Button icon={<RefreshCw size={15} />} onClick={reload} loading={loading}>刷新</Button>}
       />
-      {!t ? (loading ? <Spinner /> : <Empty title="加载失败" description={error ? String(error) : undefined} action={<Button onClick={reload}>重试</Button>} />) : !nodes.length ? (
+      {error ? <LoadFailure title="节点趋势加载失败" error={error} onRetry={reload} /> : !t ? <Spinner /> : !nodes.length ? (
         <Empty title="还没有启用的节点" icon={<Network size={22} />} action={<Button onClick={() => navigate('/nodes')}>去添加节点</Button>} />
       ) : (
         <>

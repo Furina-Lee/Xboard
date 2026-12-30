@@ -24,7 +24,7 @@ class GiftCardService
         $this->code = GiftCardCode::where('code', $code)->first()
             ?? throw new ApiException('兑换码不存在');
 
-        $this->template = $this->code->template;
+        $this->template = $this->code->template ?? throw new ApiException('该礼品卡类型不存在');
     }
 
     /**
@@ -63,6 +63,10 @@ class GiftCardService
 
         if (!$this->code->isAvailable()) {
             throw new ApiException('兑换码不可用：' . $this->code->status_name);
+        }
+        if ($this->template->type === GiftCardTemplate::TYPE_PLAN
+            && !Plan::whereKey($this->template->rewards['plan_id'] ?? 0)->exists()) {
+            throw new ApiException('礼品卡对应的套餐不存在，请联系管理员');
         }
         return $this;
     }
@@ -125,8 +129,8 @@ class GiftCardService
 
             $actualRewards = $this->template->calculateActualRewards($this->user);
 
-            if ($this->template->type === GiftCardTemplate::TYPE_MYSTERY) {
-                $this->code->setActualRewards($actualRewards);
+            if ($this->template->type === GiftCardTemplate::TYPE_MYSTERY && !$this->code->setActualRewards($actualRewards)) {
+                throw new ApiException('礼品卡奖励记录失败');
             }
 
             $this->giveRewards($actualRewards);
@@ -136,7 +140,9 @@ class GiftCardService
                 $inviteRewards = $this->giveInviteRewards($actualRewards);
             }
 
-            $this->code->markAsUsed($this->user);
+            if (!$this->code->markAsUsed($this->user)) {
+                throw new ApiException('兑换码状态更新失败');
+            }
 
             GiftCardUsage::createRecord(
                 $this->code,
@@ -178,30 +184,26 @@ class GiftCardService
             $this->user->device_limit = ($this->user->device_limit ?? 0) + $rewards['device_limit'];
         }
 
-        if (isset($rewards['reset_package']) && $rewards['reset_package']) {
-            if ($this->user->plan_id) {
-                app(TrafficResetService::class)->performReset($this->user, TrafficResetLog::SOURCE_GIFT_CARD);
-            }
-        }
-
         if (isset($rewards['plan_id'])) {
-            $plan = Plan::find($rewards['plan_id']);
-            if ($plan) {
-                $userService->assignPlan(
-                    $this->user,
-                    $plan,
-                    $rewards['plan_validity_days'] ?? 0
-                );
+            $plan = Plan::find($rewards['plan_id']) ?? throw new ApiException('礼品卡对应的套餐不存在，请联系管理员');
+            if ($this->template->type === GiftCardTemplate::TYPE_PLAN && $rewards['plan_validity_days'] === 0) {
+                // A one-time plan must not inherit the previous subscription's expired timestamp.
+                $this->user->expired_at = null;
             }
-        } else {
-            // 只有在不是套餐卡的情况下，才处理独立的有效期奖励
-            if (isset($rewards['expire_days']) && $rewards['expire_days'] > 0) {
-                $userService->extendSubscription($this->user, $rewards['expire_days']);
-            }
+            // A second save on the same model replaces the old group in its change
+            // history before UserObserver runs after commit. Save via the reset once.
+            $userService->applyPlanAttributes($this->user, $plan, $rewards['plan_validity_days'] ?? 0);
+            $this->user->setRelation('plan', $plan);
+        } elseif (($rewards['expire_days'] ?? 0) > 0) {
+            $userService->extendSubscription($this->user, $rewards['expire_days']);
         }
 
-        // 保存用户更改
-        if (!$this->user->save()) {
+        if (isset($rewards['plan_id']) || !empty($rewards['reset_package'])) {
+            // Calculate the new schedule only after adding any extra validity days.
+            if (!$this->user->plan_id || !app(TrafficResetService::class)->performReset($this->user, TrafficResetLog::SOURCE_GIFT_CARD)) {
+                throw new ApiException('礼品卡流量重置失败');
+            }
+        } elseif (!$this->user->save()) {
             throw new ApiException('用户信息更新失败');
         }
     }
@@ -227,7 +229,7 @@ class GiftCardService
 
         // 邀请人余额奖励
         if (isset($rewards['balance']) && $rewards['balance'] > 0) {
-            $inviteBalance = intval($rewards['balance'] * $rate);
+            $inviteBalance = GiftCardTemplate::scaleReward($rewards['balance'], $rate);
             if ($inviteBalance > 0) {
                 if (!$userService->addBalance($inviteUser->id, $inviteBalance)) {
                     throw new ApiException('邀请人余额发放失败');
@@ -238,10 +240,12 @@ class GiftCardService
 
         // 邀请人流量奖励
         if (isset($rewards['transfer_enable']) && $rewards['transfer_enable'] > 0) {
-            $inviteTransfer = intval($rewards['transfer_enable'] * $rate);
+            $inviteTransfer = GiftCardTemplate::scaleReward($rewards['transfer_enable'], $rate);
             if ($inviteTransfer > 0) {
                 $inviteUser->transfer_enable = ($inviteUser->transfer_enable ?? 0) + $inviteTransfer;
-                $inviteUser->save();
+                if (!$inviteUser->save()) {
+                    throw new ApiException('邀请人流量奖励发放失败');
+                }
                 $inviteRewards['transfer_enable'] = $inviteTransfer;
             }
         }
@@ -299,7 +303,7 @@ class GiftCardService
             'max_usage' => $this->code->max_usage,
         ];
         if ($this->template->type === GiftCardTemplate::TYPE_PLAN) {
-            $plan = Plan::find($this->code->template->rewards['plan_id']);
+            $plan = Plan::find($this->template->rewards['plan_id'] ?? null);
             if ($plan) {
                 $info['plan_info'] = PlanResource::make($plan)->toArray(request());
             }
@@ -316,7 +320,7 @@ class GiftCardService
             throw new ApiException('未设置使用用户');
         }
 
-        return $this->template->calculateActualRewards($this->user);
+        return $this->template->calculateActualRewards($this->user, preview: true);
     }
 
     /**

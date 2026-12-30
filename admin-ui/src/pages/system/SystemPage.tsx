@@ -5,7 +5,7 @@ import { api } from '../../lib/api';
 import { useAsync, useDebounced } from '../../lib/hooks';
 import { formatDate, formatMinutes, formatRelative } from '../../lib/format';
 import type { AuditLog } from '../../lib/types';
-import { Badge, Button, Card, Empty, Input, PageHeader, Spinner, Tabs } from '../../components/ui';
+import { Badge, Button, Card, Empty, Input, LoadFailure, PageHeader, Spinner, Tabs } from '../../components/ui';
 import { DataTable, Pagination, type Column } from '../../components/DataTable';
 
 type Tab = 'status' | 'failed' | 'audit';
@@ -17,11 +17,20 @@ function toTs(v: unknown): number | null {
   return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
 }
 
+function queueList<T>(value: unknown): T[] {
+  if (!value || typeof value !== 'object') throw new Error('队列数据格式不正确');
+  const list = Object.values(value);
+  if (list.some(item => !item || typeof item !== 'object')) throw new Error('队列数据格式不正确');
+  return list as T[];
+}
+
 function StatusTab() {
   const status = useAsync((signal) => api.get<{ data: { schedule: boolean; horizon: boolean; schedule_last_runtime: number | null } }>('/system/getSystemStatus', { signal }).then((r) => r.data), []);
   const stats = useAsync((signal) => api.get<{ data: any }>('/system/getQueueStats', { signal }).then((r) => r.data), []);
-  const workload = useAsync((signal) => api.get<{ data: Array<{ name: string; length: number; wait: number; processes: number }> }>('/system/getQueueWorkload', { signal }).then((r) => r.data ?? []), []);
-  const masters = useAsync((signal) => api.get<any>('/system/getQueueMasters', { signal }).then((r) => (Array.isArray(r) ? r : Object.values(r?.data ?? r ?? {})) as any[]), []);
+  const workload = useAsync((signal) => api.get<{ data: unknown }>('/system/getQueueWorkload', { signal })
+    .then(r => queueList<{ name: string; length: number; wait: number; processes: number }>(r.data)), []);
+  const masters = useAsync((signal) => api.get<any>('/system/getQueueMasters', { signal })
+    .then(r => queueList<any>(r && 'data' in Object(r) ? r.data : r)), []);
   const reloadAll = () => { status.reload(); stats.reload(); workload.reload(); masters.reload(); };
   const s = status.data;
   const q = stats.data;
@@ -32,7 +41,9 @@ function StatusTab() {
       <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 12 }}>
         <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} loading={anyLoading} onClick={reloadAll}>刷新</Button>
       </div>
-      <div className="status-grid">
+      {status.error || (!status.loading && (!s || s.schedule == null || s.horizon == null)) ? (
+        <Card><LoadFailure title="系统状态加载失败" error={status.error} onRetry={status.reload} /></Card>
+      ) : <div className="status-grid">
         <Card>
           <div className="status-tile">
             <span className={`status-icon ${s?.schedule ? 'is-ok' : 'is-bad'}`}><CalendarClock size={20} /></span>
@@ -55,18 +66,21 @@ function StatusTab() {
           </div>
           {s && !s.horizon && <p className="status-help">没有检测到运行中的 Horizon。请确认 <span className="code-chip">php artisan horizon</span> 进程在运行。</p>}
         </Card>
-      </div>
+      </div>}
 
-      <div className="kpi-strip kpi-strip-4" style={{ marginTop: 16 }}>
+      {stats.error || (!stats.loading && !q) ? (
+        <Card><LoadFailure title="队列统计加载失败" error={stats.error} onRetry={stats.reload} /></Card>
+      ) : <div className="kpi-strip kpi-strip-4" style={{ marginTop: 16 }}>
         <div className="kpi-mini"><span><Zap size={13} /> 每分钟处理</span><b>{q?.jobsPerMinute ?? '-'}</b></div>
         <div className="kpi-mini"><span><Timer size={13} /> 近期任务（{formatMinutes(q?.periods?.recentJobs)}）</span><b>{q?.recentJobs ?? '-'}</b></div>
         <div className={`kpi-mini${q?.failedJobs > 0 ? ' is-danger' : ''}`}><span><TriangleAlert size={13} /> 失败任务（{formatMinutes(q?.periods?.failedJobs)}）</span><b>{q?.failedJobs ?? '-'}</b></div>
         <div className="kpi-mini"><span><Cpu size={13} /> 进程数</span><b>{q?.processes ?? '-'}</b></div>
-      </div>
+      </div>}
 
       <div className="status-grid" style={{ marginTop: 16 }}>
         <Card title="队列负载">
-          {workload.loading && !workload.data ? <Spinner /> : !workload.data?.length ? <Empty title="没有队列数据" description="Horizon 未运行时这里为空" icon={<Layers size={22} />} /> : (
+          {workload.error ? <LoadFailure title="队列负载加载失败" error={workload.error} onRetry={workload.reload} /> :
+            workload.loading && !workload.data ? <Spinner /> : !workload.data?.length ? <Empty title="没有队列数据" description="Horizon 未运行时这里为空" icon={<Layers size={22} />} /> : (
             <table className="mini-table">
               <thead><tr><th>队列</th><th className="num">待处理</th><th className="num">进程</th><th className="num">预计等待</th></tr></thead>
               <tbody>
@@ -78,7 +92,8 @@ function StatusTab() {
           )}
         </Card>
         <Card title="主进程">
-          {masters.loading && !masters.data ? <Spinner /> : !masters.data?.length ? <Empty title="没有运行中的主进程" icon={<Cpu size={22} />} /> : (
+          {masters.error ? <LoadFailure title="主进程加载失败" error={masters.error} onRetry={masters.reload} /> :
+            masters.loading && !masters.data ? <Spinner /> : !masters.data?.length ? <Empty title="没有运行中的主进程" icon={<Cpu size={22} />} /> : (
             <ul className="master-list">
               {masters.data.map((m: any) => (
                 <li key={m.name}>
@@ -86,8 +101,8 @@ function StatusTab() {
                     <span className="mono small">{m.name}</span>
                     <Badge tone={m.status === 'running' ? 'success' : 'warning'} dot>{m.status === 'running' ? '运行中' : m.status === 'paused' ? '已暂停' : m.status}</Badge>
                   </div>
-                  <div className="small muted">PID {m.pid} · {(m.supervisors ?? []).length} 个监督进程</div>
-                  {(m.supervisors ?? []).map((sv: any) => (
+                  <div className="small muted">PID {m.pid} · {Object.keys(m.supervisors ?? {}).length} 个监督进程</div>
+                  {Object.values(m.supervisors ?? {}).filter(Boolean).map((sv: any) => (
                     <div key={sv.name} className="small master-sup">
                       <span className="mono">{String(sv.name).split(':').pop()}</span>
                       <span className="muted">{Object.entries(sv.processes ?? {}).map(([k, v]) => `${String(k).split(':').pop()} × ${v}`).join('，') || '-'}</span>
@@ -107,7 +122,7 @@ function FailedTab() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [open, setOpen] = useState<string | null>(null);
-  const { data, loading, reload } = useAsync(
+  const { data, loading, reload, error } = useAsync(
     (signal) => api.get<{ data: any[]; total: number }>('/system/getHorizonFailedJobs', { params: { current: page, page_size: pageSize }, signal }),
     [page, pageSize],
   );
@@ -127,7 +142,7 @@ function FailedTab() {
         <span className="grow" />
         <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} loading={loading} onClick={reload}>刷新</Button>
       </div>
-      <DataTable columns={columns} rows={rows} rowKey={(j) => j.id} loading={loading} onRowClick={(j) => setOpen(open === j.id ? null : j.id)}
+      <DataTable columns={columns} rows={rows} rowKey={(j) => j.id} loading={loading} error={error} onRetry={reload} onRowClick={(j) => setOpen(open === j.id ? null : j.id)}
         empty={<Empty title="没有失败的任务" description="队列任务都执行成功了" icon={<TriangleAlert size={22} />} />}
       />
       {detail && (
@@ -151,7 +166,7 @@ function AuditTab() {
   const kw = useDebounced(keyword.trim());
   const act = useDebounced(action.trim());
   const [open, setOpen] = useState<number | null>(null);
-  const { data, loading, reload } = useAsync(
+  const { data, loading, reload, error } = useAsync(
     (signal) => api.get<{ data: AuditLog[]; total: number }>('/system/getAuditLog', { params: { current: page, page_size: pageSize, keyword: kw, action: act }, signal }),
     [page, pageSize, kw, act],
   );
@@ -178,7 +193,7 @@ function AuditTab() {
         <span className="grow" />
         <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} loading={loading} onClick={reload}>刷新</Button>
       </div>
-      <DataTable columns={columns} rows={rows} rowKey={(l) => l.id} loading={loading} onRowClick={(l) => setOpen(open === l.id ? null : l.id)}
+      <DataTable columns={columns} rows={rows} rowKey={(l) => l.id} loading={loading} error={error} onRetry={reload} onRowClick={(l) => setOpen(open === l.id ? null : l.id)}
         empty={<Empty title={kw || act ? '没有匹配的记录' : '还没有操作记录'} description="后台的所有修改操作（POST 请求）都会记在这里，保留 3 个月" />}
       />
       {open != null && rows.find((l) => l.id === open) && (() => {

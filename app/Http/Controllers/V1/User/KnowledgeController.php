@@ -2,12 +2,10 @@
 
 namespace App\Http\Controllers\V1\User;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\KnowledgeResource;
 use App\Models\Knowledge;
 use App\Models\User;
-use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -34,6 +32,17 @@ class KnowledgeController extends Controller
             : $this->fetchList($request);
     }
 
+    public function getCategory(Request $request)
+    {
+        $request->validate(['language' => 'nullable|string|max:10']);
+        $categories = $this->buildKnowledgeQuery(['category'])
+            ->where('language', $request->input('language') ?: app()->getLocale())
+            ->orderBy('sort')->orderBy('id')
+            ->pluck('category')->uniqueStrict()->values();
+
+        return $this->success($categories);
+    }
+
     private function fetchSingle(Request $request)
     {
         $knowledge = $this->buildKnowledgeQuery()
@@ -41,7 +50,7 @@ class KnowledgeController extends Controller
             ->first();
 
         if (!$knowledge) {
-            return $this->fail([500, __('Article does not exist')]);
+            return $this->fail([404, __('Article does not exist')]);
         }
 
         $knowledge = $knowledge->toArray();
@@ -53,11 +62,11 @@ class KnowledgeController extends Controller
     private function fetchList(Request $request)
     {
         $builder = $this->buildKnowledgeQuery(['id', 'category', 'title', 'updated_at', 'body'])
-            ->where('language', $request->input('language'))
-            ->orderBy('sort', 'ASC');
+            ->where('language', $request->input('language') ?: app()->getLocale())
+            ->orderBy('sort')->orderBy('id');
 
         $keyword = $request->input('keyword');
-        if ($keyword) {
+        if ($request->filled('keyword')) {
             $builder = $builder->where(function ($query) use ($keyword) {
                 $query->where('title', 'LIKE', "%{$keyword}%")
                     ->orWhere('body', 'LIKE', "%{$keyword}%");
@@ -95,56 +104,19 @@ class KnowledgeController extends Controller
         return $knowledge;
     }
 
-    private function formatAccessData(&$body): void
+    private function formatAccessData(string &$body): void
     {
-        $rules = [
-            [
-                'type' => 'regex',
-                'pattern' => '/<!--access start-->(.*?)<!--access end-->/s',
-                'replacement' => '<div class="v2board-no-access">' . __('You must have a valid subscription to view content in this area') . '</div>'
-            ]
-        ];
-
-        $this->applyReplacementRules($body, $rules);
+        $message = '<div class="v2board-no-access">' . __('You must have a valid subscription to view content in this area') . '</div>';
+        $body = preg_replace('/<!--access start-->(.*?)<!--access end-->/s', $message, $body) ?? $message;
     }
 
     private function replacePlaceholders(string $body, string $subscribeUrl): string
     {
-        $rules = [
-            [
-                'type' => 'string',
-                'search' => '{{siteName}}',
-                'replacement' => admin_setting('app_name', 'XBoard')
-            ],
-            [
-                'type' => 'string',
-                'search' => '{{subscribeUrl}}',
-                'replacement' => $subscribeUrl
-            ],
-            [
-                'type' => 'string',
-                'search' => '{{urlEncodeSubscribeUrl}}',
-                'replacement' => urlencode($subscribeUrl)
-            ],
-            [
-                'type' => 'string',
-                'search' => '{{safeBase64SubscribeUrl}}',
-                'replacement' => str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($subscribeUrl))
-            ]
-        ];
-
-        $this->applyReplacementRules($body, $rules);
-        return $body;
-    }
-
-    private function applyReplacementRules(string &$body, array $rules): void
-    {
-        foreach ($rules as $rule) {
-            if ($rule['type'] === 'regex') {
-                $body = preg_replace($rule['pattern'], $rule['replacement'], $body);
-            } else {
-                $body = str_replace($rule['search'], $rule['replacement'], $body);
-            }
-        }
+        return strtr($body, [
+            '{{siteName}}' => (string) admin_setting('app_name', 'XBoard'),
+            '{{subscribeUrl}}' => $subscribeUrl,
+            '{{urlEncodeSubscribeUrl}}' => urlencode($subscribeUrl),
+            '{{safeBase64SubscribeUrl}}' => rtrim(strtr(base64_encode($subscribeUrl), '+/', '-_'), '='),
+        ]);
     }
 }

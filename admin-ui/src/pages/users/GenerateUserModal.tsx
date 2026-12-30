@@ -1,15 +1,16 @@
 import { useState } from 'react';
 import { Copy } from 'lucide-react';
 import { Modal, useFeedback } from '../../components/feedback';
-import { Button, Field, Input, Segmented, Select, Switch } from '../../components/ui';
+import { Button, Field, Input, OptionStatus, Segmented, Select, Switch } from '../../components/ui';
 import { api, downloadBlob } from '../../lib/api';
 import { copyText, localInputToTs } from '../../lib/format';
-import type { Plan } from '../../lib/types';
+import type { PlanCatalog } from '../../lib/catalog';
 
 interface Generated { email: string; password: string; expired_at: string; subscribe_url: string }
 
-export function GenerateUserModal({ plans, onClose, onDone }: { plans: Plan[]; onClose: () => void; onDone: () => void }) {
+export function GenerateUserModal({ planQuery, onClose, onDone }: { planQuery: PlanCatalog; onClose: () => void; onDone: () => void }) {
   const fb = useFeedback();
+  const { plans } = planQuery;
   const [mode, setMode] = useState<'single' | 'batch'>('single');
   const [prefix, setPrefix] = useState('');
   const [suffix, setSuffix] = useState('');
@@ -23,7 +24,9 @@ export function GenerateUserModal({ plans, onClose, onDone }: { plans: Plan[]; o
   const [result, setResult] = useState<Generated[] | null>(null);
 
   const submit = async () => {
+    if (busy) return;
     setError('');
+    if (planId && !plans.some(p => String(p.id) === planId)) return setError('请选择有效的套餐');
     if (!suffix.trim()) return setError('请填写邮箱域名（@ 后面的部分）');
     if (mode === 'single' && !prefix.trim()) return setError('请填写邮箱账号（@ 前面的部分）');
     const n = Number(count);
@@ -90,10 +93,10 @@ export function GenerateUserModal({ plans, onClose, onDone }: { plans: Plan[]; o
   }
 
   return (
-    <Modal open title="创建用户" onClose={onClose} width={560}
+    <Modal submitting={busy} open title="创建用户" onClose={onClose} width={560}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           <Button variant="primary" loading={busy} onClick={submit}>{mode === 'batch' ? `批量生成 ${count || 0} 个` : '创建'}</Button>
         </>
       }
@@ -117,8 +120,9 @@ export function GenerateUserModal({ plans, onClose, onDone }: { plans: Plan[]; o
         <Field label="密码" hint="留空则密码与邮箱相同" full={mode === 'single'}>
           <Input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空则与邮箱相同" autoComplete="new-password" />
         </Field>
-        <Field label="订阅套餐">
-          <Select value={planId} onChange={(e) => setPlanId(e.target.value)}>
+        <OptionStatus label="套餐" query={planQuery} />
+        <Field label="订阅套餐" hint={planQuery.error && !planId ? '继续创建将不分配套餐' : undefined}>
+          <Select value={planId} disabled={planQuery.loading || !!planQuery.error} onChange={(e) => setPlanId(e.target.value)}>
             <option value="">无</option>
             {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </Select>

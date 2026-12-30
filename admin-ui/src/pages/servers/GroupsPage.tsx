@@ -14,6 +14,7 @@ function GroupModal({ group, onClose, onSaved }: { group: ServerGroup | null; on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submit = async () => {
+    if (busy) return;
     if (!name.trim()) return setError('请填写组名');
     setBusy(true);
     setError('');
@@ -28,8 +29,8 @@ function GroupModal({ group, onClose, onSaved }: { group: ServerGroup | null; on
     }
   };
   return (
-    <Modal open title={group ? '编辑权限组' : '添加权限组'} onClose={onClose} width={440}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{group ? '保存' : '添加'}</Button></>}
+    <Modal submitting={busy} open title={group ? '编辑权限组' : '添加权限组'} onClose={onClose} width={440}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{group ? '保存' : '添加'}</Button></>}
     >
       <form className="stack" style={{ gap: 14 }} onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="组名" required hint="套餐和节点通过权限组关联：用户只能使用与其套餐同组的节点">
@@ -43,7 +44,7 @@ function GroupModal({ group, onClose, onSaved }: { group: ServerGroup | null; on
 
 export default function GroupsPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: ServerGroup[] }>('/server/group/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error: listError, reload } = useAsync((signal) => api.get<{ data: ServerGroup[] }>('/server/group/fetch', { signal }).then((r) => r.data), []);
   const [editing, setEditing] = useState<ServerGroup | 'new' | null>(null);
   const [q, setQ] = useState('');
   const rows = useMemo(() => {
@@ -127,6 +128,8 @@ export default function GroupsPage() {
           rows={rows}
           rowKey={(g) => g.id}
           loading={loading}
+          error={listError}
+          onRetry={reload}
           onRowClick={(g) => setEditing(g)}
           empty={<Empty title={q ? '没有匹配的权限组' : '还没有权限组'} icon={<Shield size={22} />} />}
         />

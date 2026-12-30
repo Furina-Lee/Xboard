@@ -1,6 +1,6 @@
 import { type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import { Checkbox, Empty, Select } from './ui';
+import { Checkbox, Empty, LoadFailure, Select } from './ui';
 import { classNames } from '../lib/format';
 
 export interface Column<T> {
@@ -29,6 +29,8 @@ interface Props<T> {
   rows: T[];
   rowKey: (row: T) => string | number;
   loading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
   sort?: SortState | null;
   onSortChange?: (s: SortState | null) => void;
   selectable?: boolean;
@@ -42,6 +44,9 @@ interface Props<T> {
 
 export function DataTable<T>(props: Props<T>) {
   const { columns, rows, rowKey, loading, sort, onSortChange, selectable, selected, onSelectedChange, onRowClick, empty, rowClassName } = props;
+  if (props.error) {
+    return <LoadFailure error={props.error} onRetry={props.onRetry} />;
+  }
   const keys = (props.isRowSelectable ? rows.filter(props.isRowSelectable) : rows).map(rowKey);
   const selectedCount = selected ? keys.filter((k) => selected.has(k)).length : 0;
   const allChecked = keys.length > 0 && selectedCount === keys.length;

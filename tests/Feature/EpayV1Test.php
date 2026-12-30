@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Exceptions\ApiException;
 use App\Http\Controllers\V1\Guest\PaymentController;
+use App\Http\Controllers\V2\Admin\PaymentController as AdminPaymentController;
 use App\Jobs\OrderHandleJob;
 use App\Jobs\RecheckEpayPayment;
 use App\Models\Order;
@@ -81,6 +82,48 @@ class EpayV1Test extends TestCase
         $result = $this->checkout();
         $this->assertSame(1, $result['type']);
         $this->assertStringStartsWith('https://gateway.invalid/shop/submit.php?', $result['data']);
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_fee_inputs_match_storage_precision_and_checkout_rounds_once(): void
+    {
+        admin_setting(['app_url' => 'https://panel.test']);
+        $buyer = User::create([
+            'email' => 'fee@example.test', 'password' => 'test', 'uuid' => str_repeat('b', 36),
+            'token' => str_repeat('a', 32), 'is_admin' => true,
+        ]);
+        $this->actingAs($buyer, 'sanctum');
+        $url = dirname(route('admin-theme.index', [], false)) . '/payment/save';
+        $base = ['id' => $this->payment->id, 'name' => 'Fee test', 'payment' => 'EPay', 'config' => $this->payment->config];
+        foreach ([
+            ['handling_fee_fixed' => -1], ['handling_fee_fixed' => 2147483648],
+            ['handling_fee_percent' => 1.005], ['handling_fee_percent' => 100.01],
+        ] as $invalid) {
+            $this->postJson($url, $base + $invalid)->assertUnprocessable();
+        }
+        $this->assertNull($this->payment->refresh()->handling_fee_fixed);
+        $this->postJson($url, $base + ['handling_fee_fixed' => 29, 'handling_fee_percent' => '1.50'])->assertOk();
+        $this->order->update(['user_id' => $buyer->id, 'total_amount' => 2900]);
+        $result = $this->postJson('/api/v1/user/order/checkout', [
+            'trade_no' => $this->order->trade_no, 'method' => $this->payment->id,
+        ])->assertOk()->assertJsonPath('type', 1);
+        parse_str(parse_url($result->json('data'), PHP_URL_QUERY), $fields);
+        $this->assertSame(73, (int) $this->order->refresh()->handling_amount);
+        $this->assertSame('29.73', $fields['money']);
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_admin_and_checkout_use_the_same_notification_path_with_a_trailing_slash(): void
+    {
+        $path = '/api/v1/guest/payment/notify/EPay/' . $this->payment->uuid;
+        foreach (['https://notify.invalid:8043/', 'https://notify.invalid/hooks///', null] as $address) {
+            $this->payment->update(['notify_domain' => $address]);
+            $expected = $address ? rtrim($address, '/') . $path : url($path);
+            parse_str(parse_url($this->checkout()['data'], PHP_URL_QUERY), $fields);
+            $this->assertSame($expected, $fields['notify_url']);
+            $list = app(AdminPaymentController::class)->fetch()->getData(true)['data'];
+            $this->assertSame($expected, $list[0]['notify_url']);
+        }
         $this->assertEmpty($this->history);
     }
 

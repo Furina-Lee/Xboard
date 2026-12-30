@@ -3,12 +3,13 @@
 namespace App\Jobs;
 
 use App\Models\User;
+use App\Services\NodeSyncService;
+use App\Support\TrafficAccounting;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Redis;
 
 class TrafficFetchJob implements ShouldQueue
 {
@@ -33,9 +34,7 @@ class TrafficFetchJob implements ShouldQueue
     {
         self::record($this->data, $this->server['rate']);
 
-        if ($this->data !== []) {
-            Redis::sadd('traffic:pending_check', ...array_keys($this->data));
-        }
+        NodeSyncService::queueQuotaCheck(array_keys($this->data));
     }
 
     public static function record(array $data, float $rate): void
@@ -46,8 +45,8 @@ class TrafficFetchJob implements ShouldQueue
             User::where('id', $uid)
                 ->incrementEach(
                     [
-                        'u' => $v[0] * $rate,
-                        'd' => $v[1] * $rate,
+                        'u' => TrafficAccounting::weightedBytes($v[0], $rate),
+                        'd' => TrafficAccounting::weightedBytes($v[1], $rate),
                     ],
                     ['t' => time()]
                 );

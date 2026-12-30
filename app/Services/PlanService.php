@@ -24,13 +24,20 @@ class PlanService
      */
     public function getAvailablePlans(): Collection
     {
-        return Plan::where('show', true)
+        $plans = Plan::where('show', true)
             ->where('sell', true)
             ->orderBy('sort')
-            ->get()
-            ->filter(function ($plan) {
-                return $this->hasCapacity($plan);
-            });
+            ->get();
+        $limited = $plans->where('capacity_limit', '>', 0)->modelKeys();
+        $counts = $limited ? User::query()
+            ->whereIn('plan_id', $limited)
+            ->where(fn ($query) => $query->where('expired_at', '>', time())->orWhereNull('expired_at'))
+            ->selectRaw('plan_id, COUNT(*) AS active_count')
+            ->groupBy('plan_id')
+            ->pluck('active_count', 'plan_id') : [];
+
+        return $plans->filter(fn (Plan $plan) => $plan->capacity_limit === null
+            || $plan->capacity_limit > ($counts[$plan->id] ?? 0))->values();
     }
 
     /**
@@ -76,7 +83,8 @@ class PlanService
         $periodKey = self::getPeriodKey($period);
         $price = $this->plan->prices[$periodKey] ?? null;
 
-        if ($price === null) {
+        if (!is_numeric($price) || !is_finite((float) $price) || $price < 0 || $price > 21474836.47
+            || ($price > 0 && $price < 0.01)) {
             throw new ApiException(__('This payment period cannot be purchased, please choose another period'));
         }
 
@@ -149,11 +157,13 @@ class PlanService
 
     protected function validatePlanAvailability(User $user): void
     {
-        if ((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && (int) $user->plan_id !== (int) $this->plan->id)) {
+        $currentPlan = (int) $user->plan_id === (int) $this->plan->id;
+        // A tab opened before sales closed must follow the same flags as the current catalogue.
+        if (!$currentPlan && (!$this->plan->show || !$this->plan->sell)) {
             throw new ApiException(__('This subscription has been sold out, please choose another subscription'));
         }
 
-        if (!$this->plan->renew && $user->plan_id == $this->plan->id) {
+        if ($currentPlan && !$this->plan->renew) {
             throw new ApiException(__('This subscription cannot be renewed, please change to another subscription'));
         }
 
@@ -170,7 +180,7 @@ class PlanService
 
         $activeUserCount = User::where('plan_id', $plan->id)
             ->where(function ($query) {
-                $query->where('expired_at', '>=', time())
+                $query->where('expired_at', '>', time())
                     ->orWhereNull('expired_at');
             })
             ->count();
@@ -180,10 +190,7 @@ class PlanService
 
     public function getAvailablePeriods(Plan $plan): array
     {
-        return array_filter(
-            $plan->getActivePeriods(),
-            fn($period) => isset($plan->prices[$period]) && $plan->prices[$period] > 0
-        );
+        return $plan->getActivePeriods();
     }
 
     public function canResetTraffic(Plan $plan): bool

@@ -76,6 +76,52 @@ class OrderPreviewTest extends TestCase
         $this->assertSame(1, Order::count());
     }
 
+    public function test_upgrade_after_a_lapse_uses_only_the_current_purchase_and_renewals(): void
+    {
+        $this->travelTo(now()->startOfDay());
+        $old = $this->makePlan(10, 20);
+        $next = $this->makePlan(100, 120);
+        $user = $this->makeUser($old, 0);
+        $user->update(['expired_at' => OrderService::addBillingMonths(now()->timestamp, 2)->timestamp]);
+        $source = fn (string $trade, int $created, int $type) => Order::create([
+            'user_id' => $user->id, 'plan_id' => $old->id, 'type' => $type,
+            'period' => 'month_price', 'trade_no' => $trade, 'total_amount' => 2000,
+            'status' => Order::STATUS_COMPLETED, 'created_at' => $created, 'paid_at' => $created,
+        ]);
+        $lapsed = $source('expired', now()->subYears(2)->timestamp, Order::TYPE_NEW_PURCHASE);
+        $current = $source('current', now()->timestamp, Order::TYPE_NEW_PURCHASE);
+        $renewed = $source('renewed', now()->timestamp, Order::TYPE_RENEWAL);
+        $quote = OrderService::preview($user, $next, 'month_price');
+        $this->assertSame(4000, $quote['surplus_amount']);
+        $order = OrderService::createFromRequest($user, $next, 'month_price');
+        $this->assertSame(8000, (int) $order->total_amount);
+        $this->assertSame([$current->id, $renewed->id], $order->surplus_order_ids);
+        $order->update(['status' => Order::STATUS_PROCESSING]);
+        (new OrderService($order))->open();
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $lapsed->refresh()->status);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $current->refresh()->status);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $renewed->refresh()->status);
+    }
+
+    public function test_shortened_subscription_only_credits_time_still_owned(): void
+    {
+        $this->travelTo(now()->startOfDay());
+        $old = $this->makePlan(10, 20);
+        $next = $this->makePlan(100, 120);
+        $user = $this->makeUser($old, 0);
+        $start = now()->timestamp;
+        $duration = OrderService::addBillingMonths($start, 1)->timestamp - $start;
+        $user->update(['expired_at' => $start + intdiv($duration, 2)]);
+        Order::create([
+            'user_id' => $user->id, 'plan_id' => $old->id, 'type' => Order::TYPE_NEW_PURCHASE,
+            'period' => Plan::PERIOD_MONTHLY, 'trade_no' => 'shortened', 'total_amount' => 2000,
+            'status' => Order::STATUS_COMPLETED, 'created_at' => $start - 7200, 'paid_at' => $start,
+        ]);
+        $this->assertSame(1000, OrderService::preview($user, $next, 'month_price')['surplus_amount']);
+        $user->update(['expired_at' => $start + 2 * $duration]);
+        $this->assertSame(2000, OrderService::preview($user, $next, 'month_price')['surplus_amount']);
+    }
+
     public function test_downgrade_is_rejected_in_preview(): void
     {
         $big = $this->makePlan(100, 30);
@@ -114,6 +160,10 @@ class OrderPreviewTest extends TestCase
         $this->assertSame(1, Order::count());
         $this->assertSame(1, $coupon->fresh()->limit_use);
         $this->postJson($url.'save',$request+['expected_amount'=>3251])->assertStatus(400);
+        // A full Mira quote must refresh even when the balance applied did not change.
+        $this->postJson($url.'save', $request + ['expected_amount' => 3251, 'expected_balance' => 1000])
+            ->assertStatus(409)->assertJsonPath('message', '订单金额已变化，请重新确认后再下单。');
+        $this->assertSame(1, Order::count());
         $this->assertSame(1, $coupon->fresh()->limit_use);
         $this->assertSame(1000, $user->fresh()->balance);
         $this->postJson($url.'save',$request+['expected_amount'=>$preview->json('data.payable_amount')])->assertOk();
@@ -165,6 +215,49 @@ class OrderPreviewTest extends TestCase
         $this->assertSame(Order::TYPE_NEW_PURCHASE, $order->type);
         $this->assertSame(1000, $order->total_amount);
         $this->assertEquals(0, $order->surplus_amount);
+    }
+
+    public function test_fully_covered_orders_still_require_the_quoted_balance_debit(): void
+    {
+        $user = $this->makeUser(null, 5000);
+        $plan = $this->makePlan(10, 10);
+        $coupon = Coupon::create([
+            'code' => 'AMOUNT', 'name' => 'Demo', 'type' => 1, 'value' => 100, 'show' => 1,
+            'limit_use' => 1, 'started_at' => time() - 60, 'ended_at' => time() + 3600,
+        ]);
+        $this->actingAs($user, 'sanctum');
+        $request = ['period' => 'month_price', 'plan_id' => $plan->id, 'coupon_code' => 'AMOUNT'];
+        $this->postJson('/api/v1/user/order/preview', $request)->assertOk()
+            ->assertJsonPath('data.payable_amount', 0)->assertJsonPath('data.balance_amount', 900);
+        $plan->update(['prices' => ['monthly' => 12.5]]);
+        $url = '/api/v1/user/order/save';
+        $this->postJson($url, $request + ['expected_amount' => 0, 'expected_balance' => 900])->assertStatus(409);
+        $this->postJson($url, $request + ['expected_subtotal' => 900])->assertStatus(409);
+        $this->assertSame(0, Order::count());
+        $this->assertSame(1, (int) $coupon->refresh()->limit_use);
+        $this->assertSame(5000, (int) $user->refresh()->balance);
+        $this->postJson($url, $request + ['expected_amount' => 0, 'expected_balance' => 1150])->assertOk();
+        $this->assertSame(0, (int) $coupon->refresh()->limit_use);
+        $this->assertSame(3850, (int) $user->refresh()->balance);
+        $this->assertSame(1150, (int) Order::sole()->balance_amount);
+    }
+
+    public function test_plan_price_and_sale_flags_are_checked_again_after_taking_the_user_lock(): void
+    {
+        $user = $this->makeUser(null, 2500);
+        $plan = $this->makePlan(10, 10);
+        foreach ([['prices' => ['monthly' => 13]], ['sell' => false]] as $fields) {
+            $snapshot = $plan->fresh();
+            $plan->update($fields);
+            try {
+                OrderService::createFromRequest($user, $snapshot, 'month_price');
+                $this->fail('A stale price or closed sale should not create an order.');
+            } catch (ApiException $exception) {
+                $this->assertContains($exception->getCode(), [400, 409]);
+            }
+        }
+        $this->assertSame(0, Order::count());
+        $this->assertSame(2500, (int) $user->refresh()->balance);
     }
 
     private function makePlan(int $transferGb, int $price): Plan

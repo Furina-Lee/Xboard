@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 class SubscribeTemplate extends Model
 {
@@ -31,7 +32,7 @@ class SubscribeTemplate extends Model
             ['name' => $name],
             ['content' => $content]
         );
-        Cache::store('redis')->forget(self::$cachePrefix . $name);
+        DB::afterCommit(static fn () => self::flushCache($name));
     }
 
     public static function getAllContents(): array

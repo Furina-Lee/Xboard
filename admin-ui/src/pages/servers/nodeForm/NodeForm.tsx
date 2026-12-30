@@ -2,9 +2,9 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api } from '../../../lib/api';
 import { useAsync } from '../../../lib/hooks';
-import { useGroups } from '../../../lib/catalog';
-import { NODE_TYPES, type Machine, type ServerNode, type ServerRoute } from '../../../lib/types';
-import { Button, Field, Input, Segmented, Select, Switch, Tabs, Textarea } from '../../../components/ui';
+import type { OptionQuery } from '../../../lib/catalog';
+import { NODE_TYPES, type Machine, type ServerGroup, type ServerNode, type ServerRoute } from '../../../lib/types';
+import { Button, Field, Input, OptionStatus, Segmented, Select, Switch, Tabs, Textarea } from '../../../components/ui';
 import { Drawer, useFeedback } from '../../../components/feedback';
 import { TagInput } from '../../../components/TagInput';
 import { ProtocolFields } from './ProtocolFields';
@@ -26,11 +26,12 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
  * 字段与旧后台一致：基本信息 + protocol_settings（按协议）+ cert_config、custom_outbounds、custom_routes、动态倍率。
  * 编辑时 protocol_settings 从节点现有配置出发，只改表单里动过的项，其余原样带回。
  */
-export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
-  node: ServerNode | null; nodes: ServerNode[]; machines: Machine[]; onClose: () => void; onSaved: () => void;
+export function NodeForm({ node, nodes, machines, groupQuery, onClose, onSaved }: {
+  node: ServerNode | null; nodes: ServerNode[]; machines: OptionQuery<Machine>; groupQuery: OptionQuery<ServerGroup>;
+  onClose: () => void; onSaved: () => void;
 }) {
   const fb = useFeedback();
-  const groups = useGroups();
+  const groups = groupQuery.data ?? [];
   const routes = useAsync((signal) => api.get<{ data: ServerRoute[] }>('/server/route/fetch', { signal }).then((r) => r.data), []);
   const raw = node as (ServerNode & Settings) | null;
 
@@ -126,6 +127,7 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
   };
 
   const submit = async () => {
+    if (busy) return;
     setError('');
     const invalid = validate();
     if (invalid) {
@@ -181,7 +183,7 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
   ];
 
   return (
-    <Drawer
+    <Drawer submitting={busy}
       open
       title={node ? `编辑节点：${node.name}` : '添加节点'}
       subtitle={node ? `ID ${node.id}${node.parent_id ? ` · 父节点 ${node.parent_id}` : ''}` : '选好协议，填写地址端口，再按需调整协议配置'}
@@ -190,7 +192,7 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
       footer={
         <>
           {error && <span className="form-error grow" role="alert">{error}</span>}
-          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
           <Button variant="primary" loading={busy} onClick={submit}>{node ? '保存' : '添加'}</Button>
         </>
       }
@@ -236,7 +238,8 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
                 {groups.map((g) => (
                   <CheckItem key={g.id} label={g.name} checked={groupIds.includes(String(g.id))} onChange={(on) => toggleIn(groupIds, setGroupIds, String(g.id), on)} />
                 ))}
-                {!groups.length && <span className="muted small">还没有权限组</span>}
+                <OptionStatus label="权限组" query={groupQuery} />
+                {!groupQuery.loading && !groupQuery.error && !groups.length && <span className="muted small">还没有权限组</span>}
               </div>
             </Field>
             <Field label="标签" full hint="显示在用户端节点列表，回车添加">
@@ -251,10 +254,12 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
             <Field label="流量上限" hint="节点总流量上限，留空或 0 不限制">
               <Input value={transferGb} onChange={(e) => setTransferGb(e.target.value)} inputMode="decimal" suffix="GB" placeholder="不限" />
             </Field>
+            <OptionStatus label="服务器" query={machines} />
             <Field label="绑定服务器" hint="绑定后由该服务器上的节点程序统一管理">
-              <Select value={machineId} onChange={(e) => setMachineId(e.target.value)}>
+              <Select value={machineId} disabled={machines.loading || !!machines.error} onChange={(e) => setMachineId(e.target.value)}>
                 <option value="">不绑定（单独对接）</option>
-                {machines.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                {(machines.data ?? []).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                {machineId && !machines.data?.some((m) => String(m.id) === machineId) && <option value={machineId}>服务器 #{machineId}</option>}
               </Select>
             </Field>
             <Field label="自定义节点 ID" hint="对接时用来代替数字 ID，可留空">
@@ -330,7 +335,7 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
             <div className="form-section">动态倍率</div>
             <div className="field field-full">
               <Switch checked={rateTimeEnable} onChange={setRateTimeEnable} label="按时段使用不同倍率" />
-              <span className="field-hint">命中时段时使用该时段的倍率，其余时间使用基本倍率</span>
+              <span className="field-hint">结束时间早于开始时间时跨至次日。时段重叠时使用第一条匹配的倍率，其余时间使用基本倍率。</span>
             </div>
             {rateTimeEnable && (
               <div className="field-full stack" style={{ gap: 8 }}>
@@ -353,7 +358,8 @@ export function NodeForm({ node, nodes, machines, onClose, onSaved }: {
                 {(routes.data ?? []).map((r) => (
                   <CheckItem key={r.id} label={r.remarks} checked={routeIds.includes(String(r.id))} onChange={(on) => toggleIn(routeIds, setRouteIds, String(r.id), on)} />
                 ))}
-                {!routes.loading && !routes.data?.length && <span className="muted small">还没有路由规则</span>}
+                <OptionStatus label="路由规则" query={routes} />
+                {!routes.loading && !routes.error && !routes.data?.length && <span className="muted small">还没有路由规则</span>}
               </div>
             </Field>
 

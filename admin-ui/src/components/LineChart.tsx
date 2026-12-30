@@ -70,7 +70,8 @@ export function smoothPath(pts: Pt[]): string {
 export function LineChart({ labels, series, height = 280, format = (v) => String(v), axisFormat = format, labelFormat = (l) => l.slice(5) }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
-  const [hover, setHover] = useState<number | null>(null);
+  const [cursor, setHover] = useState<number | null>(null);
+  const hover = cursor !== null && cursor < labels.length ? cursor : null;
   const gid = useId().replace(/:/g, '');
 
   useEffect(() => {
@@ -136,6 +137,7 @@ export function LineChart({ labels, series, height = 280, format = (v) => String
         })}
         {series.map((s, si) => {
           if (n === 0) return null;
+          if (n === 1) return <circle key={s.name} cx={x(0)} cy={y(s.values[0] ?? 0)} r={4} fill={s.color} />;
           const pts: Pt[] = s.values.map((v, i) => [x(i), y(v)]);
           const line = smoothPath(pts);
           const fill = s.fill ?? si === 0;

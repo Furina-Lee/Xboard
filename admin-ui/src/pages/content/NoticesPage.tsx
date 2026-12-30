@@ -4,7 +4,7 @@ import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { formatDate } from '../../lib/format';
 import type { Notice } from '../../lib/types';
-import { Badge, Button, Card, Empty, Field, Input, Menu, PageHeader, Segmented, Spinner, Switch } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, LoadFailure, Menu, PageHeader, Segmented, Spinner, Switch } from '../../components/ui';
 import { Drawer, useFeedback } from '../../components/feedback';
 import { TagInput } from '../../components/TagInput';
 import { MarkdownEditor, MarkdownView } from '../../components/Markdown';
@@ -21,6 +21,7 @@ function NoticeForm({ notice, onClose, onSaved }: { notice: Notice | null; onClo
   const [error, setError] = useState('');
 
   const submit = async () => {
+    if (busy) return;
     if (!title.trim()) return setError('请填写标题');
     if (!content.trim()) return setError('请填写公告内容');
     setBusy(true);
@@ -45,8 +46,8 @@ function NoticeForm({ notice, onClose, onSaved }: { notice: Notice | null; onClo
   };
 
   return (
-    <Drawer open title={notice ? '编辑公告' : '添加公告'} subtitle={notice ? `#${notice.id}` : undefined} onClose={onClose} width={760}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{notice ? '保存' : '发布'}</Button></>}
+    <Drawer submitting={busy} open title={notice ? '编辑公告' : '添加公告'} subtitle={notice ? `#${notice.id}` : undefined} onClose={onClose} width={760}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{notice ? '保存' : '发布'}</Button></>}
     >
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="标题" required full>
@@ -70,12 +71,13 @@ function NoticeForm({ notice, onClose, onSaved }: { notice: Notice | null; onClo
 
 export default function NoticesPage() {
   const fb = useFeedback();
-  const { data, loading, reload, setData } = useAsync((signal) => api.get<{ data: Notice[] }>('/notice/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error, reload, setData } = useAsync((signal) => api.get<{ data: Notice[] }>('/notice/fetch', { signal }).then((r) => r.data), []);
   const notices = useMemo(() => data ?? [], [data]);
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<'all' | 'shown' | 'hidden'>('all');
   const [editing, setEditing] = useState<Notice | 'new' | null>(null);
   const [sorting, setSorting] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
 
   const rows = useMemo(() => {
@@ -88,6 +90,8 @@ export default function NoticesPage() {
   }, [notices, q, filter]);
 
   const toggleShow = async (n: Notice) => {
+    if (loading || error || toggling) return;
+    setToggling(true);
     // notice/show 是「切换」接口，先乐观更新再以服务器为准
     setData(notices.map((x) => (x.id === n.id ? { ...x, show: !x.show } : x)));
     try {
@@ -95,8 +99,10 @@ export default function NoticesPage() {
       fb.success(n.show ? '已隐藏' : '已显示');
     } catch (e) {
       fb.error(e);
+    } finally {
+      setToggling(false);
+      reload();
     }
-    reload();
   };
 
   const drop = async (n: Notice) => {
@@ -119,8 +125,8 @@ export default function NoticesPage() {
         title="公告管理"
         description="公告会显示在用户端首页，按排序从上到下展示。"
         actions={<>
-          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={notices.length < 2}>调整顺序</Button>
-          <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加公告</Button>
+          <Button icon={<ArrowUpDown size={16} />} onClick={() => setSorting(true)} disabled={notices.length < 2 || !!error || loading || toggling || sorting}>调整顺序</Button>
+          <Button variant="primary" icon={<Plus size={16} />} disabled={sorting} onClick={() => setEditing('new')}>添加公告</Button>
         </>}
       />
       {sorting ? (
@@ -150,8 +156,8 @@ export default function NoticesPage() {
             </div>
             <Segmented size="sm" value={filter} onChange={setFilter} options={[{ value: 'all', label: `全部 ${notices.length}` }, { value: 'shown', label: `显示中 ${shownCount}` }, { value: 'hidden', label: `已隐藏 ${notices.length - shownCount}` }]} />
           </div>
-          {loading && !data ? <Spinner /> : rows.length === 0 ? (
-            <Empty title={q || filter !== 'all' ? '没有匹配的公告' : '还没有公告'} icon={<Megaphone size={22} />} action={!q && filter === 'all' ? <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加第一条公告</Button> : undefined} />
+          {loading && !data ? <Spinner /> : error ? <LoadFailure title="公告列表加载失败" error={error} onRetry={reload} /> : rows.length === 0 ? (
+            <Empty title={q || filter !== 'all' ? '没有匹配的公告' : '还没有公告'} icon={<Megaphone size={22} />} action={!q && filter === 'all' ? <Button variant="primary" icon={<Plus size={16} />} disabled={sorting} onClick={() => setEditing('new')}>添加第一条公告</Button> : undefined} />
           ) : (
             <ul className="notice-list">
               {rows.map((n) => (
@@ -174,7 +180,7 @@ export default function NoticesPage() {
                   <div className="notice-actions">
                     <span className="row small muted" style={{ gap: 8 }}>
                       {n.show ? <Eye size={14} /> : <EyeOff size={14} />}
-                      <Switch checked={!!n.show} onChange={() => toggleShow(n)} label={<span className="sr-only">{n.title} 显示</span>} />
+                      <Switch disabled={loading || toggling} checked={!!n.show} onChange={() => toggleShow(n)} label={<span className="sr-only">{n.title} 显示</span>} />
                     </span>
                     <Button size="sm" variant="ghost" icon={<Pencil size={14} />} onClick={() => setEditing(n)}>编辑</Button>
                     <Menu items={[{ label: '删除', icon: <Trash2 size={15} />, danger: true, onClick: () => drop(n) }]} />

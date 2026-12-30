@@ -5,7 +5,7 @@ import {
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import { classNames, copyText, formatDate } from '../../lib/format';
-import { Badge, Button, Empty, Field, Input, Menu, PageHeader, Progress, Segmented, Select, Spinner, Switch, Textarea, type Tone } from '../../components/ui';
+import { Badge, Button, Empty, Field, Input, LoadFailure, Menu, PageHeader, Progress, Segmented, Select, Spinner, Switch, Textarea, type Tone } from '../../components/ui';
 import { Modal, useFeedback } from '../../components/feedback';
 
 // ---------- 类型与常量 ----------
@@ -333,6 +333,7 @@ function VpsModal({ asset, data, onClose, onSaved }: { asset: VpsAsset | null; d
   const regions = useMemo(() => [...new Set(data.items.map((a) => a.region))], [data.items]);
 
   const submit = async () => {
+    if (busy) return;
     for (const [k, label] of [['name', '机器名'], ['provider', '商家'], ['region', '地区']] as const) {
       if (!str(k).trim()) return setError(`请填写${label}`);
     }
@@ -361,8 +362,8 @@ function VpsModal({ asset, data, onClose, onSaved }: { asset: VpsAsset | null; d
   })();
 
   return (
-    <Modal open title={asset ? `编辑「${asset.name}」` : '添加 VPS'} subtitle="只记录资产信息。不要在这里填写任何密码、私钥、API 密钥或 token。" onClose={onClose} width={760}
-      footer={<>{error && <div className="form-error" role="alert">{error}</div>}<span className="toolbar-spacer" /><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{asset ? '保存' : '添加'}</Button></>}
+    <Modal submitting={busy} open title={asset ? `编辑「${asset.name}」` : '添加 VPS'} subtitle="只记录资产信息。不要在这里填写任何密码、私钥、API 密钥或 token。" onClose={onClose} width={760}
+      footer={<>{error && <div className="form-error" role="alert">{error}</div>}<span className="toolbar-spacer" /><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{asset ? '保存' : '添加'}</Button></>}
     >
       <form className="form-grid vps-form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="form-section">基本信息</div>
@@ -432,6 +433,7 @@ function RatesModal({ rates, onClose, onSaved }: { rates: Record<Currency, numbe
   const [jpy, setJpy] = useState(String(rates.JPY));
   const [busy, setBusy] = useState(false);
   const submit = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await api.post('/vps/rates', { USD: Number(usd), JPY: Number(jpy) });
@@ -444,8 +446,8 @@ function RatesModal({ rates, onClose, onSaved }: { rates: Record<Currency, numbe
     }
   };
   return (
-    <Modal open title="成本折算汇率" subtitle="只用于把月费折合成人民币显示，不影响其他功能" onClose={onClose} width={440}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>保存</Button></>}
+    <Modal submitting={busy} open title="成本折算汇率" subtitle="只用于把月费折合成人民币显示，不影响其他功能" onClose={onClose} width={440}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>保存</Button></>}
     >
       <form className="stack" style={{ gap: 14 }} onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="1 美元（USD）=" hint="默认 7.15"><Input type="number" step="0.0001" min={0} value={usd} onChange={(e) => setUsd(e.target.value)} suffix="CNY" inputMode="decimal" /></Field>
@@ -470,7 +472,7 @@ type SortKey = 'expiry' | 'cost' | 'name';
 
 export default function VpsPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: FetchResult }>('/vps/fetch', { signal }).then((r) => r.data), []);
+  const { data, loading, error: loadError, reload } = useAsync((signal) => api.get<{ data: FetchResult }>('/vps/fetch', { signal }).then((r) => r.data), []);
   const [editing, setEditing] = useState<VpsAsset | 'new' | null>(null);
   const [ratesOpen, setRatesOpen] = useState(false);
   const [status, setStatus] = useState<StatusFilter>('all');
@@ -546,8 +548,8 @@ export default function VpsPage() {
           <Button variant="primary" icon={<Plus size={16} />} onClick={() => setEditing('new')}>添加 VPS</Button>
         </>}
       />
-      {loading && !data ? <Spinner /> : !data ? (
-        <Empty title="加载失败" action={<Button onClick={reload}>重试</Button>} />
+      {loading && !data ? <Spinner /> : loadError || !data ? (
+        <LoadFailure title="VPS 资产加载失败" error={loadError} onRetry={reload} />
       ) : (
         <>
           <SummaryRow s={data.summary} items={items} onRates={() => setRatesOpen(true)} onExpiring={() => setStatus('soon')} />

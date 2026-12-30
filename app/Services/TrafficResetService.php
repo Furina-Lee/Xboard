@@ -25,7 +25,7 @@ class TrafficResetService
       return false;
     }
 
-    return $this->performReset($user, $triggerSource);
+    return $this->reset($user, $triggerSource, true);
   }
 
   /**
@@ -33,21 +33,42 @@ class TrafficResetService
    */
   public function performReset(User $user, string $triggerSource = TrafficResetLog::SOURCE_MANUAL): bool
   {
+    return $this->reset($user, $triggerSource, false);
+  }
+
+  private function reset(User $user, string $triggerSource, bool $scheduled): bool
+  {
     try {
-      return DB::transaction(function () use ($user, $triggerSource) {
+      return DB::transaction(function () use ($user, $triggerSource, $scheduled) {
+        // A scheduled batch can hold an old model while another worker resets or renews it.
+        // Explicit resets (e.g. an order) must retain the caller's unsaved plan changes.
+        if ($scheduled) {
+          $current = User::query()->lockForUpdate()->find($user->getKey());
+          if (!$current || !$current->shouldResetTraffic()) {
+            return false;
+          }
+          $user->setRawAttributes($current->getAttributes(), true);
+          $user->unsetRelation('plan');
+        }
         $oldUpload = $user->u ?? 0;
         $oldDownload = $user->d ?? 0;
         $oldTotal = $oldUpload + $oldDownload;
 
         $nextResetTime = $this->calculateNextResetTime($user);
+        if ($scheduled && !$nextResetTime) {
+          $user->update(['next_reset_at' => null]);
+          return false;
+        }
 
-        $user->update([
+        if (!$user->update([
           'u' => 0,
           'd' => 0,
           'last_reset_at' => time(),
           'reset_count' => $user->reset_count + 1,
           'next_reset_at' => $nextResetTime ? $nextResetTime->timestamp : null,
-        ]);
+        ])) {
+          throw new \RuntimeException('保存流量重置结果失败');
+        }
 
         $this->recordResetLog($user, [
           'reset_type' => $this->getResetTypeFromPlan($user->plan),
@@ -65,6 +86,10 @@ class TrafficResetService
         return true;
       });
     } catch (\Exception $e) {
+      if ($scheduled) {
+        // Let the batch report a failure instead of counting it as a skipped user.
+        throw $e;
+      }
       Log::error(__('traffic_reset.reset_failed'), [
         'user_id' => $user->id,
         'email' => $user->email,
@@ -74,6 +99,22 @@ class TrafficResetService
 
       return false;
     }
+  }
+
+  /**
+   * Refresh a timer only if no subscription change or reset superseded this snapshot.
+   */
+  public function refreshSchedule(User $user): bool
+  {
+    $next = $this->calculateNextResetTime($user)?->timestamp;
+    if ($next === $user->next_reset_at) {
+      return false;
+    }
+    return User::whereKey($user->id)
+      ->where('plan_id', $user->plan_id)
+      ->where('expired_at', $user->expired_at)
+      ->where('next_reset_at', $user->next_reset_at)
+      ->update(['next_reset_at' => $next]) === 1;
   }
 
   /**
@@ -100,96 +141,37 @@ class TrafficResetService
     $now = Carbon::now(config('app.timezone'));
 
     return match ($resetMethod) {
-      Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => $this->getNextMonthFirstDay($now),
-      Plan::RESET_TRAFFIC_MONTHLY => $this->getNextMonthlyReset($user, $now),
-      Plan::RESET_TRAFFIC_FIRST_DAY_YEAR => $this->getNextYearFirstDay($now),
-      Plan::RESET_TRAFFIC_YEARLY => $this->getNextYearlyReset($user, $now),
+      Plan::RESET_TRAFFIC_FIRST_DAY_MONTH => $now->copy()->startOfMonth()->addMonth(),
+      Plan::RESET_TRAFFIC_MONTHLY => $this->nextAnniversary($user, $now, false),
+      Plan::RESET_TRAFFIC_FIRST_DAY_YEAR => $now->copy()->startOfYear()->addYear(),
+      Plan::RESET_TRAFFIC_YEARLY => $this->nextAnniversary($user, $now, true),
       default => null,
     };
   }
 
   /**
-   * Get the first day of the next month.
+   * Clamp both candidates to the last available day without losing the original
+   * billing day. Setting day 31 on February directly would silently roll into March.
    */
-  private function getNextMonthFirstDay(Carbon $from): Carbon
+  private function nextAnniversary(User $user, Carbon $from, bool $annual): Carbon
   {
-    return $from->copy()->addMonth()->startOfMonth();
-  }
-
-  /**
-   * Get the next monthly reset time based on the user's expiration date.
-   *
-   * Logic:
-   * 1. If the user has no expiration date, reset on the 1st of each month.
-   * 2. If the user has an expiration date, use the day of that date as the monthly reset day.
-   * 3. Prioritize the reset day in the current month if it has not passed yet.
-   * 4. Handle cases where the day does not exist in a month (e.g., 31st in February).
-   */
-  private function getNextMonthlyReset(User $user, Carbon $from): Carbon
-  {
-    $expiredAt = Carbon::createFromTimestamp($user->expired_at, config('app.timezone'));
-    $resetDay = $expiredAt->day;
-    $resetTime = [$expiredAt->hour, $expiredAt->minute, $expiredAt->second];
-    
-    $currentMonthTarget = $from->copy()->day($resetDay)->setTime(...$resetTime);
-    if ($currentMonthTarget->timestamp > $from->timestamp) {
-      return $currentMonthTarget;
+    $expiry = Carbon::createFromTimestamp($user->expired_at, $from->getTimezone());
+    $month = $from->copy()->startOfMonth();
+    if ($annual) {
+      $month->month($expiry->month);
     }
-    
-    $nextMonthTarget = $from->copy()->startOfMonth()->addMonths(1)->day($resetDay)->setTime(...$resetTime);
-    
-    if ($nextMonthTarget->month !== ($from->month % 12) + 1) {
-      $nextMonth = ($from->month % 12) + 1;
-      $nextYear = $from->year + ($from->month === 12 ? 1 : 0);
-      $lastDayOfNextMonth = Carbon::create($nextYear, $nextMonth, 1)->endOfMonth()->day;
-      $targetDay = min($resetDay, $lastDayOfNextMonth);
-      $nextMonthTarget = Carbon::create($nextYear, $nextMonth, $targetDay)->setTime(...$resetTime);
+
+    $candidate = static fn (Carbon $start) => $start->copy()
+      ->day(min($expiry->day, $start->daysInMonth))
+      ->setTime($expiry->hour, $expiry->minute, $expiry->second);
+
+    $target = $candidate($month);
+    if ($target->timestamp > $from->timestamp) {
+      return $target;
     }
-    
-    return $nextMonthTarget;
+
+    return $candidate($annual ? $month->addYear() : $month->addMonth());
   }
-
-  /**
-   * Get the first day of the next year.
-   */
-  private function getNextYearFirstDay(Carbon $from): Carbon
-  {
-    return $from->copy()->addYear()->startOfYear();
-  }
-
-  /**
-   * Get the next yearly reset time based on the user's expiration date.
-   *
-   * Logic:
-   * 1. If the user has no expiration date, reset on January 1st of each year.
-   * 2. If the user has an expiration date, use the month and day of that date as the yearly reset date.
-   * 3. Prioritize the reset date in the current year if it has not passed yet.
-   * 4. Handle the case of February 29th in a leap year.
-   */
-  private function getNextYearlyReset(User $user, Carbon $from): Carbon
-  {
-    $expiredAt = Carbon::createFromTimestamp($user->expired_at, config('app.timezone'));
-    $resetMonth = $expiredAt->month;
-    $resetDay = $expiredAt->day;
-    $resetTime = [$expiredAt->hour, $expiredAt->minute, $expiredAt->second];
-
-    $currentYearTarget = $from->copy()->month($resetMonth)->day($resetDay)->setTime(...$resetTime);
-    if ($currentYearTarget->timestamp > $from->timestamp) {
-      return $currentYearTarget;
-    }
-    
-    $nextYearTarget = $from->copy()->startOfYear()->addYears(1)->month($resetMonth)->day($resetDay)->setTime(...$resetTime);
-    
-    if ($nextYearTarget->month !== $resetMonth) {
-      $nextYear = $from->year + 1;
-      $lastDayOfMonth = Carbon::create($nextYear, $resetMonth, 1)->endOfMonth()->day;
-      $targetDay = min($resetDay, $lastDayOfMonth);
-      $nextYearTarget = Carbon::create($nextYear, $resetMonth, $targetDay)->setTime(...$resetTime);
-    }
-    
-    return $nextYearTarget;
-  }
-
 
   /**
    * Record the traffic reset log.
@@ -283,8 +265,6 @@ class TrafficResetService
           break;
         }
 
-        $batchResetCount = 0;
-
         if ($progressCallback) {
           $progressCallback([
             'batch_number' => $batchNumber,
@@ -296,7 +276,6 @@ class TrafficResetService
         foreach ($users as $user) {
           try {
             if ($this->checkAndReset($user, TrafficResetLog::SOURCE_CRON)) {
-              $batchResetCount++;
               $totalResetCount++;
             }
             $totalProcessedCount++;
@@ -309,7 +288,6 @@ class TrafficResetService
               'batch' => $batchNumber,
               'timestamp' => now()->toDateTimeString(),
             ];
-            $batchErrors[] = $error;
             $errors[] = $error;
 
             Log::error('User traffic reset failed', $error);

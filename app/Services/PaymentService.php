@@ -114,17 +114,18 @@ class PaymentService
         return (new OrderService($order))->paid($verify['callback_no'], $guard, notify: true);
     }
 
+    /** The URL copied in the admin panel must match the one sent to the gateway. */
+    public static function notificationUrl(string $method, string $uuid, ?string $domain): string
+    {
+        $default = url("/api/v1/guest/payment/notify/{$method}/{$uuid}");
+        $base = rtrim(trim((string) $domain), '/');
+        return $base === '' ? $default : $base . parse_url($default, PHP_URL_PATH);
+    }
+
     public function pay($order)
     {
-        // custom notify domain name
-        $notifyUrl = url("/api/v1/guest/payment/notify/{$this->method}/{$this->config['uuid']}");
-        if ($this->config['notify_domain']) {
-            $parseUrl = parse_url($notifyUrl);
-            $notifyUrl = $this->config['notify_domain'] . $parseUrl['path'];
-        }
-
         return $this->payment->pay([
-            'notify_url' => $notifyUrl,
+            'notify_url' => self::notificationUrl($this->method, $this->config['uuid'], $this->config['notify_domain']),
             'return_url' => source_base_url('/#/order/' . $order['trade_no']),
             'trade_no' => $order['trade_no'],
             'total_amount' => $order['total_amount'],

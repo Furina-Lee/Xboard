@@ -155,7 +155,7 @@ function Operations({ params, apply }: { params: URLSearchParams; apply: (next: 
       }}>
         <UserTimeline userId={person.id} key={person.id} />
       </Drawer>}
-      {modal === 'batch' && <BatchUpdateModal scopeText={scopeText[scope]} body={body} plans={data.plans}
+      {modal === 'batch' && <BatchUpdateModal scopeText={scopeText[scope]} body={body} planQuery={{ plans: data.plans, loading, error, reload }}
         onClose={() => setModal(null)}
         onDone={() => { setModal(null); setScope('selected'); setSelected(new Set()); reload(); }}
       />}

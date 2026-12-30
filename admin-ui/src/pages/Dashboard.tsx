@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity, ChevronRight, CircleDollarSign, Coins, Cpu, HardDrive, MessageSquare, RefreshCw, Timer, TrendingDown, TrendingUp, TriangleAlert, UserPlus, Wallet, Wifi, Zap,
@@ -69,16 +69,15 @@ function Kpi({ tone, icon, label, value, sub, spark }: { tone: string; icon: Rea
   );
 }
 
-function IncomeChart() {
+function IncomeChart({ refresh }: { refresh: number }) {
   const [days, setDays] = useState(30);
   const [metric, setMetric] = useState<'amount' | 'count'>('amount');
-  const range = useMemo(() => rangeOf(days), [days]);
-  const { data, loading } = useAsync(
-    (signal) => api.get<{ data: { list: OrderStat[]; summary: any } }>('/stat/getOrder', { params: range, signal }),
-    [range.start_date, range.end_date],
+  const { data, loading, error, reload } = useAsync(
+    (signal) => api.get<{ data: { list: OrderStat[]; summary: any } }>('/stat/getOrder', { params: rangeOf(days), signal }),
+    [days, refresh],
   );
-  const list = data?.data.list ?? [];
-  const summary = data?.data.summary;
+  const list = data?.data?.list ?? [];
+  const summary = !loading && !error && data?.data?.summary;
   const labels = list.map((d) => d.date);
   const series =
     metric === 'amount'
@@ -116,8 +115,13 @@ function IncomeChart() {
           <span key={s.name}><span className="legend-dot" style={{ background: s.color }} />{s.name}</span>
         ))}
       </div>
-      {loading && !data ? <Spinner /> : list.length === 0 ? <Empty title="该时间段没有统计数据" icon={<Activity size={22} />} /> : (
-        <LineChart labels={labels} series={series} format={metric === 'amount' ? (v) => (v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v.toFixed(0)) : (v) => v.toFixed(0)} />
+      {loading ? <Spinner /> : error ? <Empty title="收入趋势加载失败" action={<Button onClick={reload}>重试</Button>} /> : list.length === 0 ? <Empty title="该时间段没有统计数据" icon={<Activity size={22} />} /> : (
+        <LineChart
+          labels={labels}
+          series={series}
+          format={(v) => v.toFixed(metric === 'amount' ? 2 : 0)}
+          axisFormat={(v) => (v >= 10000 ? `${(v / 10000).toFixed(1)}万` : v.toFixed(v > 0 && v < 1 && metric === 'amount' ? 2 : 0))}
+        />
       )}
     </Card>
   );
@@ -167,9 +171,9 @@ function TodoCard({ s }: { s: Stats }) {
   );
 }
 
-function QueueStatus() {
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: any }>('/system/getQueueStats', { signal }), []);
-  const q = data?.data;
+function QueueStatus({ refresh }: { refresh: number }) {
+  const { data, loading, error, reload } = useAsync((signal) => api.get<{ data: any }>('/system/getQueueStats', { signal }), [refresh]);
+  const q = !error && data?.data;
   const ok = q?.status === true || q?.status === 'running';
   return (
     <Card title="队列状态" extra={<Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} onClick={reload} loading={loading}>刷新</Button>}>
@@ -193,22 +197,17 @@ function QueueStatus() {
   );
 }
 
-function TrafficRank({ type, title }: { type: 'node' | 'user'; title: string }) {
+function TrafficRank({ type, title, refresh }: { type: 'node' | 'user'; title: string; refresh: number }) {
   const [days, setDays] = useState(7);
-  const params = useMemo(() => {
-    const end = Math.floor(Date.now() / 1000);
-    const start = days === 1 ? Math.floor(new Date(new Date().toDateString()).getTime() / 1000) : end - days * 86400;
-    return { type, start_time: start, end_time: end };
-  }, [type, days]);
-  const { data, loading } = useAsync(
-    (signal) => api.get<{ data: Array<{ id: string; name: string; value: number; previousValue?: number; change: number }> }>('/stat/getTrafficRank', { params, signal }),
-    [params.start_time, params.end_time, type],
+  const { data, loading, error, reload } = useAsync(
+    (signal) => api.get<{ data: Array<{ id: string; name: string; value: number; previousValue?: number; change: number }> }>('/stat/getTrafficRank', { params: { type, days }, signal }),
+    [days, type, refresh],
   );
   const list = data?.data ?? [];
   const max = Math.max(1, ...list.map((x) => Number(x.value)));
   return (
     <Card title={title} extra={<Segmented size="sm" value={days} onChange={setDays} options={[{ value: 1, label: '今天' }, { value: 7, label: '7天' }, { value: 30, label: '30天' }]} />}>
-      {loading && !data ? <Spinner /> : list.length === 0 ? <Empty title="暂无流量记录" description="所选时间段内还没有流量数据" icon={<HardDrive size={22} />} /> : (
+      {loading ? <Spinner /> : error ? <Empty title="流量排行加载失败" action={<Button onClick={reload}>重试</Button>} /> : list.length === 0 ? <Empty title="暂无流量记录" description="所选时间段内还没有流量数据" icon={<HardDrive size={22} />} /> : (
         <ol className="rank-list">
           {list.map((x, i) => (
             <li key={x.id} className="rank-item">
@@ -233,13 +232,14 @@ function TrafficRank({ type, title }: { type: 'node' | 'user'; title: string }) 
 
 export default function DashboardPage() {
   const { profile } = useAuth();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: Stats }>('/stat/getStats', { signal }), []);
-  const sparkRange = useMemo(() => rangeOf(14), []);
-  const { data: sparkData } = useAsync(
-    (signal) => api.get<{ data: { list: OrderStat[] } }>('/stat/getOrder', { params: sparkRange, signal }),
-    [sparkRange.start_date],
+  const [refresh, setRefresh] = useState(0);
+  const reload = () => setRefresh((n) => n + 1);
+  const { data, loading, error } = useAsync((signal) => api.get<{ data: Stats }>('/stat/getStats', { signal }), [refresh]);
+  const { data: sparkData, error: sparkError } = useAsync(
+    (signal) => api.get<{ data: { list: OrderStat[] } }>('/stat/getOrder', { params: rangeOf(14), signal }),
+    [refresh],
   );
-  const spark = (sparkData?.data.list ?? []).map((d) => d.paid_total);
+  const spark = sparkError ? [] : (sparkData?.data?.list ?? []).map((d) => d.paid_total);
   const s = data?.data;
   const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   const name = profile?.email ? profile.email.split('@')[0] : '管理员';
@@ -256,7 +256,8 @@ export default function DashboardPage() {
           <Button icon={<RefreshCw size={15} />} onClick={reload} loading={loading}>刷新</Button>
         </div>
       </div>
-      <AlertBanner />
+      <AlertBanner refresh={refresh} />
+      {s && !!error && <div className="form-error" role="alert">概览刷新失败，当前显示上次加载的数据。</div>}
       {!s ? (
         loading ? <Spinner /> : <Empty title="统计数据加载失败" action={<Button onClick={reload}>重试</Button>} />
       ) : (
@@ -293,15 +294,15 @@ export default function DashboardPage() {
             />
           </div>
           <div className="dash-grid">
-            <IncomeChart />
+            <IncomeChart refresh={refresh} />
             <div className="dash-side">
               <TodoCard s={s} />
-              <QueueStatus />
+              <QueueStatus refresh={refresh} />
             </div>
           </div>
           <div className="dash-grid-2">
-            <TrafficRank type="node" title="节点流量排行" />
-            <TrafficRank type="user" title="用户流量排行" />
+            <TrafficRank type="node" title="节点流量排行" refresh={refresh} />
+            <TrafficRank type="user" title="用户流量排行" refresh={refresh} />
           </div>
         </>
       )}

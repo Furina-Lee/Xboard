@@ -428,10 +428,7 @@ class NodeWorker
             return;
         }
 
-        foreach ($detached as $nodeId) {
-            $this->guarded("clear heartbeat of node#{$nodeId}", fn() => Cache::forget("node_ws_alive:{$nodeId}"))();
-        }
-        app(DeviceStateService::class)->clearNodesDevices($detached);
+        $this->clearDetachedNodes($detached);
 
         Log::debug('[WS] Disconnected', [
             'machine_id' => $conn->machineId ?? null,
@@ -439,6 +436,37 @@ class NodeWorker
             'total' => NodeRegistry::count(),
             'machines' => NodeRegistry::machineCount(),
         ]);
+    }
+
+    /** @param list<int> $nodeIds */
+    private function clearDetachedNodes(array $nodeIds): void
+    {
+        foreach ($nodeIds as $nodeId) {
+            unset($this->pendingFullSync[$nodeId]);
+            $this->guarded("clear heartbeat of node#{$nodeId}", fn() => Cache::forget("node_ws_alive:{$nodeId}"))();
+        }
+        $this->guarded('clear node devices', fn () => app(DeviceStateService::class)->clearNodesDevices($nodeIds))();
+    }
+
+    private function syncMachineNodes(int $machineId, array $nodes): void
+    {
+        $conn = NodeRegistry::getMachine($machineId);
+        if (!$conn) {
+            return;
+        }
+
+        $ids = array_map('intval', array_column($nodes, 'id'));
+        $changes = NodeRegistry::refreshMachineNodes($machineId, $ids);
+        if ($changes['removed']) {
+            $this->clearDetachedNodes($changes['removed']);
+        }
+        if ($changes['added']) {
+            $this->guarded('reset devices on reassignment', fn () => app(DeviceStateService::class)->clearNodesDevices($changes['added']))();
+            foreach ($changes['added'] as $id) {
+                $this->guarded("set heartbeat of node#{$id}", fn () => Cache::put("node_ws_alive:{$id}", true, 86400))();
+                $this->queueFullSync($conn, $id);
+            }
+        }
     }
 
     private function subscribeRedis(): void
@@ -476,8 +504,7 @@ class NodeWorker
             if ($machineId && $event) {
                 // Update server-side registry when node membership changes
                 if ($event === 'sync.nodes') {
-                    $nodeIds = array_map('intval', array_column($data['nodes'] ?? [], 'id'));
-                    NodeRegistry::refreshMachineNodes((int) $machineId, $nodeIds);
+                    $this->syncMachineNodes((int) $machineId, $data['nodes'] ?? []);
                 }
 
                 $sent = NodeRegistry::sendMachine((int) $machineId, $event, $data);

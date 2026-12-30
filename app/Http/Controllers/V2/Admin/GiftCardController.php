@@ -2,14 +2,16 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\GiftCardCode;
 use App\Models\GiftCardTemplate;
 use App\Models\GiftCardUsage;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class GiftCardController extends Controller
 {
@@ -36,36 +38,18 @@ class GiftCardController extends Controller
         }
 
         $perPage = $request->input('per_page', 15);
-        $templates = $query->orderBy('sort', 'asc')
-            ->orderBy('created_at', 'desc')
+        $templates = $query->withCount(['codes', 'usages as used_count'])
+            ->orderBy('sort')->orderByDesc('created_at')->orderByDesc('id')
             ->paginate($perPage);
+        $templates->getCollection()->each(fn (GiftCardTemplate $item) => $item->append('type_name'));
+        return $this->paginate($templates);
+    }
 
-        $data = $templates->getCollection()->map(function ($template) {
-            return [
-                'id' => $template->id,
-                'name' => $template->name,
-                'description' => $template->description,
-                'type' => $template->type,
-                'type_name' => $template->type_name,
-                'status' => $template->status,
-                'conditions' => $template->conditions,
-                'rewards' => $template->rewards,
-                'limits' => $template->limits,
-                'special_config' => $template->special_config,
-                'icon' => $template->icon,
-                'background_image' => $template->background_image,
-                'theme_color' => $template->theme_color,
-                'sort' => $template->sort,
-                'admin_id' => $template->admin_id,
-                'created_at' => $template->created_at,
-                'updated_at' => $template->updated_at,
-                // 统计信息
-                'codes_count' => $template->codes()->count(),
-                'used_count' => $template->usages()->count(),
-            ];
-        })->values();
-
-        return $this->paginate( $templates);
+    private function validateRewardPlans(GiftCardTemplate $template): void
+    {
+        if (!$template->hasValidRewardPlans()) {
+            throw ValidationException::withMessages(['rewards.plan_id' => '礼品卡对应的套餐不存在，请重新选择']);
+        }
     }
 
     /**
@@ -99,6 +83,7 @@ class GiftCardController extends Controller
             'background_image.url' => '背景图片必须是有效的URL',
         ]);
 
+        $this->validateRewardPlans(new GiftCardTemplate($request->only('type', 'rewards')));
         try {
             $template = GiftCardTemplate::create([
                 'name' => $request->input('name'),
@@ -160,6 +145,9 @@ class GiftCardController extends Controller
             return $this->fail([404, '模板不存在']);
         }
 
+        if ($request->hasAny(['type', 'rewards']) || $request->boolean('status')) {
+            $this->validateRewardPlans((clone $template)->fill($request->only('type', 'rewards')));
+        }
         try {
             $updateData = collect($validatedData)->except('id')->all();
 
@@ -223,7 +211,7 @@ class GiftCardController extends Controller
             'template_id' => 'required|integer|exists:v2_gift_card_template,id',
             'count' => 'required|integer|min:1|max:10000',
             'prefix' => 'nullable|string|max:10|regex:/^[A-Z0-9]*$/',
-            'expires_hours' => 'nullable|integer|min:1',
+            'expires_hours' => 'nullable|integer|min:1|max:' . intdiv(2147483647 - time(), 3600),
             'max_usage' => 'integer|min:1|max:1000',
         ], [
             'template_id.required' => '请选择礼品卡模板',
@@ -233,7 +221,7 @@ class GiftCardController extends Controller
         ]);
 
         $template = GiftCardTemplate::find($request->input('template_id'));
-        if (!$template->isAvailable()) {
+        if (!$template?->isAvailable()) {
             return $this->fail([400, '模板已被禁用']);
         }
 
@@ -243,7 +231,7 @@ class GiftCardController extends Controller
                 'max_usage' => $request->input('max_usage', 1),
             ];
 
-            if ($request->has('expires_hours')) {
+            if ($request->filled('expires_hours')) {
                 $options['expires_at'] = time() + ($request->input('expires_hours') * 3600);
             }
 
@@ -253,16 +241,14 @@ class GiftCardController extends Controller
                 $options
             );
 
-            // 查询本次生成的所有兑换码
-            $codes = GiftCardCode::where('batch_id', $batchId)->get();
-
             // 判断是否导出 CSV
-            if ($request->input('download_csv')) {
+            if ($request->boolean('download_csv')) {
                 $headers = [
-                    'Content-Type' => 'text/csv',
+                    'Content-Type' => 'text/csv; charset=UTF-8',
                     'Content-Disposition' => 'attachment; filename="gift_codes.csv"',
                 ];
-                $callback = function () use ($codes, $template) {
+                $prefix = $options['prefix'] ?? 'GC';
+                $callback = function () use ($batchId, $prefix, $template) {
                     $handle = fopen('php://output', 'w');
                     // 表头
                     fputcsv($handle, [
@@ -279,13 +265,13 @@ class GiftCardController extends Controller
                         '使用者',
                         '使用时间',
                         '备注'
-                    ]);
-                    foreach ($codes as $code) {
+                    ], ',', '"', '');
+                    $templateRewards = $template->rewards ? json_encode($template->rewards, JSON_UNESCAPED_UNICODE) : '';
+                    foreach (GiftCardCode::where('batch_id', $batchId)->lazyById(250) as $code) {
                         $expireDate = $code->expires_at ? date('Y-m-d H:i:s', $code->expires_at) : '长期有效';
                         $createDate = date('Y-m-d H:i:s', $code->created_at);
                         $templateName = $template->name ?? '';
                         $templateType = $template->type ?? '';
-                        $templateRewards = $template->rewards ? json_encode($template->rewards, JSON_UNESCAPED_UNICODE) : '';
                         // 状态判断
                         $status = $code->status_name;
                         $usedBy = $code->user_id ?? '';
@@ -293,7 +279,7 @@ class GiftCardController extends Controller
                         $remark = $code->remark ?? '';
                         fputcsv($handle, [
                             $code->code,
-                            $code->prefix ?? '',
+                            $prefix,
                             $expireDate,
                             $code->max_usage,
                             $code->batch_id,
@@ -305,7 +291,7 @@ class GiftCardController extends Controller
                             $usedBy,
                             $usedAt,
                             $remark,
-                        ]);
+                        ], ',', '"', '');
                     }
                     fclose($handle);
                 };
@@ -324,6 +310,8 @@ class GiftCardController extends Controller
                 'count' => $request->input('count'),
                 'message' => '生成成功',
             ]);
+        } catch (ApiException $e) {
+            return $this->fail([400, $e->getMessage()]);
         } catch (\Exception $e) {
             Log::error('生成兑换码失败', [
                 'admin_id' => $request->user()->id,
@@ -347,7 +335,7 @@ class GiftCardController extends Controller
             'per_page' => 'integer|min:1|max:500',
         ]);
 
-        $query = GiftCardCode::with(['template', 'user']);
+        $query = GiftCardCode::with(['template:id,name', 'user:id,email']);
 
         if ($request->has('template_id')) {
             $query->where('template_id', $request->input('template_id'));
@@ -362,27 +350,16 @@ class GiftCardController extends Controller
         }
 
         $perPage = $request->input('per_page', 15);
-        $codes = $query->orderBy('created_at', 'desc')->paginate($perPage);
-
-        $data = $codes->getCollection()->map(function ($code) {
-            return [
-                'id' => $code->id,
-                'template_id' => $code->template_id,
+        $codes = $query->orderByDesc('created_at')->orderByDesc('id')->paginate($perPage);
+        // Older integrations use flat names, the current panel also uses the nested relations.
+        $codes->through(static function (GiftCardCode $code) {
+            $email = $code->user?->email;
+            return $code->toArray() + [
                 'template_name' => $code->template->name ?? '',
-                'code' => $code->code,
-                'batch_id' => $code->batch_id,
-                'status' => $code->status,
                 'status_name' => $code->status_name,
-                'user_id' => $code->user_id,
-                'user_email' => $code->user ? (substr($code->user->email ?? '', 0, 3) . '***@***') : null,
-                'used_at' => $code->used_at,
-                'expires_at' => $code->expires_at,
-                'usage_count' => $code->usage_count,
-                'max_usage' => $code->max_usage,
-                'created_at' => $code->created_at,
+                'user_email' => $email ? substr($email, 0, 3) . '***@***' : null,
             ];
-        })->values();
-
+        });
         return $this->paginate($codes);
     }
 
@@ -396,27 +373,28 @@ class GiftCardController extends Controller
             'action' => 'required|string|in:disable,enable',
         ]);
 
-        $code = GiftCardCode::find($request->input('id'));
-        if (!$code) {
-            return $this->fail([404, '兑换码不存在']);
-        }
-
-        try {
-            if ($request->input('action') === 'disable') {
-                $code->markAsDisabled();
-            } else {
-                if ($code->status === GiftCardCode::STATUS_DISABLED) {
-                    $code->status = GiftCardCode::STATUS_UNUSED;
-                    $code->save();
-                }
+        return DB::transaction(function () use ($request) {
+            $code = GiftCardCode::lockForUpdate()->find($request->integer('id'));
+            if (!$code) {
+                return $this->fail([404, '兑换码不存在']);
             }
-
-            return $this->success([
-                'message' => $request->input('action') === 'disable' ? '已禁用' : '已启用',
-            ]);
-        } catch (\Exception $e) {
-            return $this->fail([500, '操作失败']);
-        }
+            $disable = $request->input('action') === 'disable';
+            if ($disable) {
+                $code->status = GiftCardCode::STATUS_DISABLED;
+            } elseif ($code->status === GiftCardCode::STATUS_DISABLED) {
+                if ($code->isExpired() || $code->usage_count >= $code->max_usage) {
+                    return $this->fail([400, '该兑换码已经过期或次数已用完']);
+                }
+                if (!$code->template?->hasValidRewardPlans()) {
+                    return $this->fail([400, '礼品卡模板或套餐不存在，请先检查模板']);
+                }
+                $code->status = $code->usage_count > 0 ? GiftCardCode::STATUS_USED : GiftCardCode::STATUS_UNUSED;
+            }
+            if (!$code->save()) {
+                throw new ApiException('保存兑换码状态失败', 500);
+            }
+            return $this->success(['message' => $disable ? '已禁用' : '已启用']);
+        });
     }
 
     /**
@@ -428,11 +406,8 @@ class GiftCardController extends Controller
             'batch_id' => 'required|string|exists:v2_gift_card_code,batch_id',
         ]);
 
-        $codes = GiftCardCode::where('batch_id', $request->input('batch_id'))
-            ->orderBy('created_at', 'asc')
-            ->get(['code']);
-
-        $content = $codes->pluck('code')->implode("\n");
+        $content = GiftCardCode::where('batch_id', $request->input('batch_id'))
+            ->orderBy('created_at')->orderBy('id')->pluck('code')->implode("\n");
 
         return response($content)
             ->header('Content-Type', 'text/plain')
@@ -462,7 +437,7 @@ class GiftCardController extends Controller
         }
 
         $perPage = $request->input('per_page', 15);
-        $usages = $query->orderBy('created_at', 'desc')->paginate($perPage);
+        $usages = $query->orderByDesc('created_at')->orderByDesc('id')->paginate($perPage);
 
         $usages->transform(function ($usage) {
             return [
@@ -490,32 +465,37 @@ class GiftCardController extends Controller
             'end_date' => 'date_format:Y-m-d',
         ]);
 
-        $startDate = $request->input('start_date', date('Y-m-d', strtotime('-30 days')));
         $endDate = $request->input('end_date', date('Y-m-d'));
+        $startDate = $request->input('start_date', date('Y-m-d', strtotime('-30 days', strtotime($endDate))));
+        if ($startDate > $endDate) {
+            throw ValidationException::withMessages(['end_date' => '结束日期不能早于开始日期']);
+        }
 
         // 总体统计
         $totalStats = [
             'templates_count' => GiftCardTemplate::count(),
             'active_templates_count' => GiftCardTemplate::where('status', 1)->count(),
             'codes_count' => GiftCardCode::count(),
-            'used_codes_count' => GiftCardCode::where('status', GiftCardCode::STATUS_USED)->count(),
+            'used_codes_count' => GiftCardCode::where('usage_count', '>', 0)
+                ->orWhere('status', GiftCardCode::STATUS_USED)->count(),
             'usages_count' => GiftCardUsage::count(),
         ];
 
-        // 每日使用统计
-        $driver = DB::connection()->getDriverName();
-        $dateExpression = "date(created_at, 'unixepoch')"; // Default for SQLite
-        if ($driver === 'mysql') {
-            $dateExpression = 'DATE(FROM_UNIXTIME(created_at))';
-        } elseif ($driver === 'pgsql') {
-            $dateExpression = 'date(to_timestamp(created_at))';
+        // Use the panel's calendar, independent of the database session timezone.
+        $usageTimes = GiftCardUsage::query()->select(['id', 'created_at'])
+            ->where('created_at', '>=', strtotime($startDate))
+            ->where('created_at', '<', strtotime('+1 day', strtotime($endDate)))
+            ->toBase()->lazyById(2000);
+        $counts = [];
+        foreach ($usageTimes as $usage) {
+            $day = date('Y-m-d', (int) $usage->created_at);
+            $counts[$day] = ($counts[$day] ?? 0) + 1;
         }
-
-        $dailyUsages = GiftCardUsage::selectRaw("{$dateExpression} as date, COUNT(*) as count")
-            ->whereRaw("{$dateExpression} BETWEEN ? AND ?", [$startDate, $endDate])
-            ->groupBy('date')
-            ->orderBy('date')
-            ->get();
+        ksort($counts);
+        $dailyUsages = [];
+        foreach ($counts as $date => $count) {
+            $dailyUsages[] = compact('date', 'count');
+        }
 
         // 类型统计
         $typeStats = GiftCardUsage::with('template')
@@ -592,31 +572,18 @@ class GiftCardController extends Controller
             'id' => 'required|integer|exists:v2_gift_card_code,id',
         ]);
 
-        $code = GiftCardCode::find($request->input('id'));
-        if (!$code) {
-            return $this->fail([404, '礼品卡不存在']);
-        }
-
-        // 检查是否已被使用
-        if ($code->status === GiftCardCode::STATUS_USED) {
-            return $this->fail([400, '该礼品卡已被使用，无法删除']);
-        }
-
-        try {
-            // 检查是否有关联的使用记录
-            if ($code->usages()->exists()) {
-                return $this->fail([400, '该礼品卡存在使用记录，无法删除']);
+        return DB::transaction(function () use ($request) {
+            $code = GiftCardCode::lockForUpdate()->find($request->integer('id'));
+            if (!$code) {
+                return $this->fail([404, '礼品卡不存在']);
             }
-
-            $code->delete();
+            if ($code->status === GiftCardCode::STATUS_USED || $code->usage_count > 0 || $code->usages()->exists()) {
+                return $this->fail([400, '该礼品卡已被使用，无法删除']);
+            }
+            if (!$code->delete()) {
+                throw new ApiException('删除礼品卡失败', 500);
+            }
             return $this->success(['message' => '删除成功']);
-        } catch (\Exception $e) {
-            Log::error('删除礼品卡失败', [
-                'admin_id' => $request->user()->id,
-                'code_id' => $code->id,
-                'error' => $e->getMessage(),
-            ]);
-            return $this->fail([500, '删除失败']);
-        }
+        });
     }
 }

@@ -16,10 +16,10 @@
   <script>
     window.settings = {
       base_url: "/",
-      title: "{{ $title }}",
-      version: "{{ $version }}",
-      logo: "{{ $logo }}",
-      secure_path: "{{ $secure_path }}",
+      title: @json($title),
+      version: @json((string) $version),
+      logo: @json($logo ?? ''),
+      secure_path: @json($secure_path),
     };
   </script>
   @php
@@ -73,7 +73,7 @@
     @foreach($locales as $locale => $localeHash)
       <script src="/assets/admin/{{ $locale }}?v={{ $localeHash }}"></script>
     @endforeach
-    <script src="{{ asset('js/admin-loon-translations.js') }}?v={{ $version }}"></script>
+    <script src="/js/admin-loon-translations.js?v={{ $version }}"></script>
     @foreach($scripts as $js)
       <script type="module" crossorigin src="/assets/admin/{{ $js }}"></script>
     @endforeach
@@ -85,18 +85,18 @@
     <script src="/assets/admin/locales/en-US.js"></script>
     <script src="/assets/admin/locales/zh-CN.js"></script>
     <script src="/assets/admin/locales/ru-RU.js"></script>
-    <script src="{{ asset('js/admin-loon-translations.js') }}?v={{ $version }}"></script>
+    <script src="/js/admin-loon-translations.js?v={{ $version }}"></script>
   @endif
   @if($adminThemeFile)
-    <link rel="stylesheet" href="{{ asset('assets/admin/themes/base.css') }}" />
-    <link rel="stylesheet" href="{{ asset($adminThemeFile) }}" />
+    <link rel="stylesheet" href="/assets/admin/themes/base.css" />
+    <link rel="stylesheet" href="/{{ $adminThemeFile }}" />
     @if($uploadedAdminTheme)
       <style>{!! $adminThemes->css($selectedAdminTheme) !!}</style>
     @endif
   @endif
-  <link rel="stylesheet" href="{{ asset('css/admin-theme-picker.css') }}?v={{ $version }}" />
-  <script src="{{ asset('js/admin-theme-picker.js') }}?v={{ $version }}" defer></script>
-  <link rel="stylesheet" href="{{ asset('css/admin-node-installer.css') }}?v={{ $version }}" />
+  <link rel="stylesheet" href="/css/admin-theme-picker.css?v={{ $version }}" />
+  <script src="/js/admin-theme-picker.js?v={{ $version }}" defer></script>
+  <link rel="stylesheet" href="/css/admin-node-installer.css?v={{ $version }}" />
 </head>
 
 <body>

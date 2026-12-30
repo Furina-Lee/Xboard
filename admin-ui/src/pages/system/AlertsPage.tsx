@@ -12,8 +12,8 @@ const LEVEL = {
   info: { label: '待办', icon: <Info size={20} /> },
 };
 
-export function useAlerts() {
-  return useAsync((signal) => api.get<{ data: Alert[] }>('/alert/fetch', { signal }).then((r) => r.data), []);
+export function useAlerts(refresh = 0) {
+  return useAsync((signal) => api.get<{ data: Alert[] }>('/alert/fetch', { signal }).then((r) => r.data), [refresh]);
 }
 
 export default function AlertsPage() {
@@ -63,9 +63,9 @@ export default function AlertsPage() {
 }
 
 /** 仪表盘顶部横幅：只在有紧急或注意级别告警时出现 */
-export function AlertBanner() {
+export function AlertBanner({ refresh = 0 }: { refresh?: number }) {
   const navigate = useNavigate();
-  const { data } = useAlerts();
+  const { data } = useAlerts(refresh);
   const serious = (Array.isArray(data) ? data : []).filter((a) => a.level !== 'info');
   if (!serious.length) return null;
   const danger = serious.some((a) => a.level === 'danger');

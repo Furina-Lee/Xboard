@@ -4,6 +4,7 @@
 namespace App\Jobs;
 
 use App\Models\StatUser;
+use App\Support\TrafficAccounting;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -20,6 +21,7 @@ class StatUserJob implements ShouldQueue
     protected array $server;
     protected string $protocol;
     protected string $recordType;
+    protected ?int $recordAt = null;
 
     public $tries = 3;
     public $timeout = 60;
@@ -36,29 +38,34 @@ class StatUserJob implements ShouldQueue
     /**
      * Create a new job instance.
      */
-    public function __construct(array $server, array $data, string $protocol, string $recordType = 'd')
+    public function __construct(array $server, array $data, string $protocol, string $recordType = 'd', ?int $recordAt = null)
     {
         $this->onQueue('stat');
         $this->data = $data;
         $this->server = $server;
         $this->protocol = $protocol;
         $this->recordType = $recordType;
+        $this->recordAt = $recordAt ?? TrafficAccounting::periodStart($recordType);
     }
 
     public function handle(): void
     {
-        $recordAt = $this->recordType === 'm'
-            ? strtotime(date('Y-m-01'))
-            : strtotime(date('Y-m-d'));
-
-        foreach ($this->data as $uid => $v) {
-            try {
-                $this->processUserStat($uid, $v, $recordAt);
-            } catch (\Exception $e) {
-                Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
-                throw $e;
+        $recordAt = $this->recordAt ?? TrafficAccounting::periodStart($this->recordType);
+        // The queue retries the entire batch. A partial commit would count earlier users twice.
+        ksort($this->data, SORT_NUMERIC);
+        DB::transaction(function () use ($recordAt) {
+            foreach ($this->data as $uid => $v) {
+                try {
+                    $this->processUserStat($uid, [
+                        TrafficAccounting::weightedBytes($v[0], $this->server['rate']),
+                        TrafficAccounting::weightedBytes($v[1], $this->server['rate']),
+                    ], $recordAt);
+                } catch (\Exception $e) {
+                    Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
+                    throw $e;
+                }
             }
-        }
+        }, 3);
     }
 
     protected function processUserStat(int $uid, array $v, int $recordAt): void
@@ -75,33 +82,15 @@ class StatUserJob implements ShouldQueue
 
     protected function processUserStatForSqlite(int $uid, array $v, int $recordAt): void
     {
-        DB::transaction(function () use ($uid, $v, $recordAt) {
-            $existingRecord = StatUser::where([
-                'user_id' => $uid,
-                'server_rate' => $this->server['rate'],
-                'record_at' => $recordAt,
-                'record_type' => $this->recordType,
-            ])->first();
-
-            if ($existingRecord) {
-                $existingRecord->update([
-                    'u' => $existingRecord->u + intval($v[0] * $this->server['rate']),
-                    'd' => $existingRecord->d + intval($v[1] * $this->server['rate']),
-                    'updated_at' => time(),
-                ]);
-            } else {
-                StatUser::create([
-                    'user_id' => $uid,
-                    'server_rate' => $this->server['rate'],
-                    'record_at' => $recordAt,
-                    'record_type' => $this->recordType,
-                    'u' => intval($v[0] * $this->server['rate']),
-                    'd' => intval($v[1] * $this->server['rate']),
-                    'created_at' => time(),
-                    'updated_at' => time(),
-                ]);
-            }
-        }, 3);
+        $row = StatUser::firstOrNew([
+            'user_id' => $uid,
+            'server_rate' => $this->server['rate'],
+            'record_at' => $recordAt,
+            'record_type' => $this->recordType,
+        ]);
+        $row->u = ($row->u ?? 0) + $v[0];
+        $row->d = ($row->d ?? 0) + $v[1];
+        $row->save();
     }
 
     protected function processUserStatForOtherDatabases(int $uid, array $v, int $recordAt): void
@@ -112,8 +101,8 @@ class StatUserJob implements ShouldQueue
                 'server_rate' => $this->server['rate'],
                 'record_at' => $recordAt,
                 'record_type' => $this->recordType,
-                'u' => intval($v[0] * $this->server['rate']),
-                'd' => intval($v[1] * $this->server['rate']),
+                'u' => $v[0],
+                'd' => $v[1],
                 'created_at' => time(),
                 'updated_at' => time(),
             ],
@@ -133,8 +122,6 @@ class StatUserJob implements ShouldQueue
     {
         $table = (new StatUser())->getTable();
         $now = time();
-        $u = intval($v[0] * $this->server['rate']);
-        $d = intval($v[1] * $this->server['rate']);
 
         $sql = "INSERT INTO {$table} (user_id, server_rate, record_at, record_type, u, d, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -149,8 +136,8 @@ class StatUserJob implements ShouldQueue
             $this->server['rate'],
             $recordAt,
             $this->recordType,
-            $u,
-            $d,
+            $v[0],
+            $v[1],
             $now,
             $now,
         ]);

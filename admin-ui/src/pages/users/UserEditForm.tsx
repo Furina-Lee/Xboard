@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useFeedback } from '../../components/feedback';
-import { Button, Field, Input, Select, Switch, Textarea } from '../../components/ui';
+import { Button, Field, Input, OptionStatus, Select, Switch, Textarea } from '../../components/ui';
 import { api } from '../../lib/api';
-import { usePlans } from '../../lib/catalog';
+import { usePlanCatalog } from '../../lib/catalog';
 import { localInputToTs, tsToLocalInput } from '../../lib/format';
 import type { User } from '../../lib/types';
 
@@ -56,25 +56,25 @@ function toForm(u: User): FormState {
   };
 }
 
-const intOrNull = (v: string) => (v.trim() === '' ? null : parseInt(v, 10));
+const intOrNull = (v: string) => (v.trim() === '' ? null : Number(v));
 
 /**
  * 生成提交给 user/update 的参数。
- * 与旧后台一致只提交改动过的字段（避免把未改动的流量因换算精度改掉），但有一处刻意不同：
- * 后端在请求里没有 invite_user_email 时会把邀请人清空，旧后台因此每次编辑都会丢失邀请关系；
- * 这里始终带上当前填写的邀请人邮箱。
+ * 只提交改变的字段，避免覆盖其他页面刚更新的邀请关系，
+ * 也避免因单位换算改变未编辑的流量。
+ * 仅在明确清空邀请人时发送 null。
  */
 export function buildUpdatePayload(user: User, init: FormState, f: FormState): Record<string, unknown> {
   const p: Record<string, unknown> = { id: user.id };
   const changed = (k: keyof FormState) => init[k] !== f[k];
   if (changed('email')) p.email = f.email.trim();
-  p.invite_user_email = f.invite_user_email.trim() || null;
+  if (changed('invite_user_email')) p.invite_user_email = f.invite_user_email.trim() || null;
   if (f.password) p.password = f.password;
   if (changed('balance')) p.balance = Number(f.balance || 0);
   if (changed('commission_balance')) p.commission_balance = Number(f.commission_balance || 0);
-  if (changed('u')) p.u = Math.round(parseFloat(f.u || '0') * GB);
-  if (changed('d')) p.d = Math.round(parseFloat(f.d || '0') * GB);
-  if (changed('transfer_enable')) p.transfer_enable = Math.round(parseFloat(f.transfer_enable || '0') * GB);
+  if (changed('u')) p.u = Math.round(Number(f.u) * GB);
+  if (changed('d')) p.d = Math.round(Number(f.d) * GB);
+  if (changed('transfer_enable')) p.transfer_enable = Math.round(Number(f.transfer_enable) * GB);
   if (changed('expired_at')) p.expired_at = localInputToTs(f.expired_at);
   if (changed('plan_id')) p.plan_id = f.plan_id === '' ? null : Number(f.plan_id);
   if (changed('banned')) p.banned = f.banned;
@@ -98,13 +98,17 @@ function endOfToday(): string {
 function addMonths(fromLocal: string, months: number): string {
   const base = fromLocal ? new Date(fromLocal) : new Date();
   const start = base.getTime() < Date.now() ? new Date() : base;
-  start.setMonth(start.getMonth() + months);
+  const day = start.getDate();
+  start.setMonth(start.getMonth() + months, 1);
+  const last = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+  start.setDate(Math.min(day, last));
   return tsToLocalInput(Math.floor(start.getTime() / 1000));
 }
 
 export function UserEditForm({ user, onSaved, onCancel }: { user: User; onSaved: () => void; onCancel: () => void }) {
   const fb = useFeedback();
-  const plans = usePlans();
+  const planQuery = usePlanCatalog();
+  const { plans } = planQuery;
   const init = useMemo(() => toForm(user), [user]);
   const [f, setF] = useState<FormState>(init);
   const [busy, setBusy] = useState(false);
@@ -114,25 +118,40 @@ export function UserEditForm({ user, onSaved, onCancel }: { user: User; onSaved:
   const planChanged = init.plan_id !== f.plan_id;
 
   const save = async () => {
+    if (busy) return;
     setError('');
     if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return setError('邮箱格式不正确');
     if (f.password && f.password.length < 8) return setError('密码至少 8 位');
     for (const [k, label] of [['commission_rate', '推荐返利比例'], ['discount', '专享折扣']] as const) {
+      if (init[k] === f[k]) continue;
       const v = intOrNull(f[k]);
-      if (v != null && (v < 0 || v > 100)) return setError(`${label}需在 0–100 之间`);
+      if (v != null && (!Number.isInteger(v) || v < 0 || v > 100)) return setError(`${label}需为 0–100 的整数`);
     }
-    const payload = buildUpdatePayload(user, init, f);
-    // 后端找不到邀请人邮箱时会静默清空邀请关系，这里先确认邮箱存在
-    const inviter = f.invite_user_email.trim();
-    if (inviter && inviter !== init.invite_user_email) {
-      try {
-        const r = await api.post<{ data: User[] }>('/user/fetch', { pageSize: 1, current: 1, filter: [{ id: 'email', value: `eq:${inviter}` }], sort: [] });
-        if (!r.data.length) return setError(`邀请人邮箱 ${inviter} 不存在`);
-        if (r.data[0].id === user.id) return setError('邀请人不能是自己');
-      } catch (e) {
-        return setError(e instanceof Error ? e.message : '无法校验邀请人邮箱');
+    for (const [k, label] of [['device_limit', '设备限制'], ['speed_limit', '限速']] as const) {
+      if (init[k] === f[k]) continue;
+      const v = intOrNull(f[k]);
+      if (v != null && (!Number.isInteger(v) || v < 0 || v > 2147483647)) return setError(`${label}需为非负整数`);
+    }
+    for (const [k, label] of [['balance', '余额'], ['commission_balance', '佣金余额']] as const) {
+      if (init[k] === f[k]) continue;
+      const amount = f[k].trim();
+      if (amount && (!/^-?(?:\d+|\d*\.\d{1,2})$/.test(amount) || Number(amount) < -21474836.48 || Number(amount) > 21474836.47)) {
+        return setError(`${label}需在 -21474836.48 到 21474836.47 元之间，最多两位小数`);
       }
     }
+    for (const [k, label] of [['transfer_enable', '总流量'], ['u', '已用上行'], ['d', '已用下行']] as const) {
+      if (init[k] === f[k]) continue;
+      const value = f[k].trim();
+      if (value && (!/^(?:\d+|\d*\.\d+)$/.test(value) || !Number.isSafeInteger(Math.round(Number(value) * GB)))) {
+        return setError(`${label}需为有效的非负数字`);
+      }
+    }
+    const inviter = f.invite_user_email.trim();
+    if (inviter && inviter !== init.invite_user_email) {
+      if (!/^\S+@\S+\.\S+$/.test(inviter)) return setError('邀请人邮箱格式不正确');
+      if (inviter.toLowerCase() === user.email.toLowerCase()) return setError('邀请人不能是自己');
+    }
+    const payload = buildUpdatePayload(user, init, f);
     if (f.is_admin !== init.is_admin) {
       const ok = await fb.confirm({
         title: f.is_admin ? '设为管理员？' : '取消管理员？',
@@ -179,9 +198,11 @@ export function UserEditForm({ user, onSaved, onCancel }: { user: User; onSaved:
         </Field>
 
         <div className="form-section">订阅与流量</div>
-        <Field label="订阅套餐" hint={planChanged ? '保存后权限组会自动改为该套餐的权限组' : undefined}>
-          <Select value={f.plan_id} onChange={(e) => set('plan_id', e.target.value)}>
+        <OptionStatus label="套餐" query={planQuery} />
+        <Field label="订阅套餐" hint={planChanged ? (f.plan_id ? '保存后权限组会自动改为该套餐的权限组' : '保存后将移除原套餐权限组') : undefined}>
+          <Select value={f.plan_id} disabled={planQuery.loading || !!planQuery.error} onChange={(e) => set('plan_id', e.target.value)}>
             <option value="">无</option>
+            {f.plan_id && !plans.some((p) => String(p.id) === f.plan_id) && <option value={f.plan_id}>套餐 #{f.plan_id}</option>}
             {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </Select>
         </Field>
@@ -225,7 +246,7 @@ export function UserEditForm({ user, onSaved, onCancel }: { user: User; onSaved:
             <option value="2">首次返利</option>
           </Select>
         </Field>
-        <Field label="推荐返利比例" hint="留空跟随站点设置">
+        <Field label="推荐返利比例" hint="留空跟随站点设置，填 0 不返利">
           <Input type="number" min={0} max={100} value={f.commission_rate} onChange={(e) => set('commission_rate', e.target.value)} suffix="%" />
         </Field>
         <Field label="专享折扣比例" hint="留空不享受专享折扣">

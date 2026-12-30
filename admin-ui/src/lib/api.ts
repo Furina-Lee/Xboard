@@ -26,31 +26,44 @@ export function getSettings(): AppSettings {
   };
 }
 
+// 拒绝存储或磁盘已满时只在当前页面保留登录态，正常情况下仍与旧后台共享。
+let pageToken: string | null | undefined;
+
 export function getToken(): string | null {
-  const raw = localStorage.getItem(TOKEN_KEY);
-  if (!raw) return null;
   try {
+    const raw = pageToken === undefined ? localStorage.getItem(TOKEN_KEY) : pageToken;
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as { value?: string; expire?: number | null };
-    if (parsed.expire != null && parsed.expire <= Date.now()) {
-      localStorage.removeItem(TOKEN_KEY);
+    if (typeof parsed?.value !== 'string' || !parsed.value || (parsed.expire != null && parsed.expire <= Date.now())) {
+      clearToken();
       return null;
     }
-    return parsed.value || null;
+    return parsed.value;
   } catch {
-    localStorage.removeItem(TOKEN_KEY);
+    clearToken();
     return null;
   }
 }
 
 export function setToken(authData: string): void {
-  localStorage.setItem(
-    TOKEN_KEY,
-    JSON.stringify({ value: authData, time: Date.now(), expire: Date.now() + TOKEN_TTL_SECONDS * 1000 }),
-  );
+  const time = Date.now();
+  const raw = JSON.stringify({ value: authData, time, expire: time + TOKEN_TTL_SECONDS * 1000 });
+  try {
+    localStorage.setItem(TOKEN_KEY, raw);
+    pageToken = undefined;
+  } catch {
+    clearToken();
+    pageToken = raw;
+  }
 }
 
 export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    pageToken = undefined;
+  } catch {
+    pageToken = null;
+  }
 }
 
 export class ApiError extends Error {
@@ -95,7 +108,7 @@ export interface RequestOptions {
   params?: Record<string, unknown>;
   /** 期望拿到文件下载（CSV 导出） */
   blob?: boolean;
-  /** 成功时允许空响应体（如 coupon/update 成功时不返回内容） */
+  /** 兼容部分旧版接口成功时返回的空响应体。 */
   allowEmpty?: boolean;
   signal?: AbortSignal;
 }
@@ -117,6 +130,33 @@ export function apiUrl(path: string, raw = false): string {
 }
 
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
+  // Keep the deadline active through response body reads. A hanging proxy can
+  // send headers and then stop. Never replay a mutation after a timeout.
+  const read = method === 'GET' || path.endsWith('/fetch');
+  const timeout = opts.blob || body instanceof FormData ? 300_000 : read ? 30_000 : 90_000;
+  const ctrl = new AbortController();
+  const cancel = () => ctrl.abort();
+  if (opts.signal?.aborted) cancel();
+  else opts.signal?.addEventListener('abort', cancel, { once: true });
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, timeout);
+  try {
+    return await send<T>(method, path, body, { ...opts, signal: ctrl.signal });
+  } catch (e) {
+    if (timedOut && !opts.signal?.aborted) {
+      throw new ApiError(read ? '请求超时，请稍后重试' : '请求超时，请先刷新并核对执行结果，避免重复提交', 0, null);
+    }
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', cancel);
+  }
+}
+
+async function send<T>(method: 'GET' | 'POST', path: string, body: unknown, opts: RequestOptions): Promise<T> {
   const isForm = body instanceof FormData;
   const headers: Record<string, string> = { 'Content-Language': 'zh-CN', Accept: 'application/json' };
   // 上传文件时让浏览器自己带 multipart 边界
@@ -133,31 +173,39 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
   });
 
   if (opts.blob && res.ok) {
-    const type = res.headers.get('Content-Type') || '';
-    if (!type.includes('application/json')) return (await res.blob()) as unknown as T;
+    const type = res.headers.get('Content-Type')?.toLowerCase() || '';
+    if (!type.includes('json')) {
+      // 旧版批量优惠券接口直接输出 CSV，可能沿用 text/html。只读开头以免复制整个文件。
+      const file = await res.blob();
+      const start = (await file.slice(0, 512).text()).trimStart();
+      if (!start || start.startsWith('<')) throw new ApiError('服务器未返回有效的导出文件', res.status, null);
+      return file as T;
+    }
   }
 
+  const text = await res.text();
+  if (res.ok && opts.allowEmpty && !text.trim()) return {} as T;
   let json: any = null;
   try {
-    json = await res.json();
+    json = JSON.parse(text);
   } catch {
     json = null;
   }
 
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) {
+    if ((res.status === 401 || res.status === 403) && token === getToken()) {
       if (res.status === 401) clearToken();
       unauthorizedListeners.forEach((fn) => fn());
     }
     const msg = firstValidationError(json) || json?.message || STATUS_MESSAGES[res.status] || `请求失败（${res.status}）`;
     throw new ApiError(msg, res.status, json);
   }
-  if (json === null && opts.allowEmpty) return {} as T;
   if (json === null) throw new ApiError('服务器返回了无法解析的内容', res.status, null);
   // ApiResponse::fail 的部分错误码（如 200002）会以 HTTP 200 返回，靠 status 字段区分
   if (json && json.status === 'fail') {
     throw new ApiError(json.message || '操作失败', res.status, json);
   }
+  if (opts.blob) throw new ApiError(json.message || '服务器未返回有效的导出文件', res.status, json);
   return json as T;
 }
 

@@ -15,8 +15,16 @@ class NodeWebSocketServer extends Command
 
     protected $description = 'Start the WebSocket server for node-panel synchronization';
 
-    public function handle(): void
+    public function handle(): int
     {
+        $port = filter_var($this->option('port'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1, 'max_range' => 65535],
+        ]);
+        if ($port === false) {
+            $this->error('WebSocket port must be an integer between 1 and 65535.');
+            return self::INVALID;
+        }
+
         global $argv;
         $action = $this->argument('action');
 
@@ -26,9 +34,8 @@ class NodeWebSocketServer extends Command
         }
 
         $host = $this->option('host');
-        $port = $this->option('port');
-
         $worker = new NodeWorker($host, $port);
         $worker->run();
+        return self::SUCCESS;
     }
 }

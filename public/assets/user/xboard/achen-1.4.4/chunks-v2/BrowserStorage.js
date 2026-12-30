@@ -25,7 +25,9 @@ export function safeStorage(getStorage) {
 export const local = safeStorage(() => window.localStorage);
 export const session = safeStorage(() => window.sessionStorage);
 
-// Old theme versions stored other language IDs; only these two have navigation labels.
+// Preserve legacy locale IDs without allowing an unknown key to break navigation.
 export function language() {
-  return /^en(?:$|[-_])/i.test(local.getItem('lang') || '') ? 'en-US' : 'zh-CN';
+  const value = local.getItem('lang') || '';
+  if (/^en(?:$|[-_])/i.test(value)) return 'en-US';
+  return /^zh[-_](?:TW|HK|Hant)(?:$|[-_])/i.test(value) ? 'zh-TW' : 'zh-CN';
 }

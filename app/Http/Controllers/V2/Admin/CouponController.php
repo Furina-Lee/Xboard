@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\CouponGenerate;
 use App\Http\Requests\Admin\CouponSave;
@@ -53,23 +52,19 @@ class CouponController extends Controller
     {
         $params = $request->validate([
             'id' => 'required|numeric',
-            'show' => 'nullable|boolean'
+            'show' => 'required|boolean'
         ], [
             'id.required' => '优惠券ID不能为空',
             'id.numeric' => '优惠券ID必须为数字'
         ]);
-        try {
-            DB::beginTransaction();
-            $coupon = Coupon::find($request->input('id'));
-            if (!$coupon) {
-                throw new ApiException(400201, '优惠券不存在');
-            }
-            $coupon->update($params);
-            DB::commit();
-        } catch (\Exception $e) {
-            \Log::error($e);
+        $coupon = Coupon::find($params['id']);
+        if (!$coupon) {
+            return $this->fail([404, '优惠券不存在']);
+        }
+        if (!$coupon->update(['show' => $params['show']])) {
             return $this->fail([500, '保存失败']);
         }
+        return $this->success(true);
     }
 
     public function show(Request $request)
@@ -94,11 +89,11 @@ class CouponController extends Controller
     public function generate(CouponGenerate $request)
     {
         if ($request->input('generate_count')) {
-            $this->multiGenerate($request);
-            return;
+            return $this->multiGenerate($request);
         }
 
         $params = $request->validated();
+        unset($params['generate_count']);
         if (!$request->input('id')) {
             if (!isset($params['code'])) {
                 $params['code'] = Helper::randomChar(8);
@@ -107,10 +102,12 @@ class CouponController extends Controller
                 return $this->fail([500, '创建失败']);
             }
         } else {
-            try {
-                Coupon::find($request->input('id'))->update($params);
-            } catch (\Exception $e) {
-                \Log::error($e);
+            $coupon = Coupon::find($request->input('id'));
+            if (!$coupon) {
+                return $this->fail([404, '优惠券不存在']);
+            }
+            $params['code'] ??= $coupon->code;
+            if (!$coupon->update($params)) {
                 return $this->fail([500, '保存失败']);
             }
         }
@@ -120,49 +117,50 @@ class CouponController extends Controller
 
     private function multiGenerate(CouponGenerate $request)
     {
-        $coupons = [];
         $coupon = $request->validated();
+        $count = (int) $coupon['generate_count'];
+        unset($coupon['generate_count'], $coupon['id']);
         $coupon['created_at'] = $coupon['updated_at'] = time();
-        $coupon['show'] = 1;
-        unset($coupon['generate_count']);
-        for ($i = 0; $i < $request->input('generate_count'); $i++) {
+        $coupon['show'] = true;
+        $planIds = empty($coupon['limit_plan_ids']) ? '不限制' : implode('/', $coupon['limit_plan_ids']);
+        foreach (['limit_plan_ids', 'limit_period'] as $field) {
+            if (isset($coupon[$field])) {
+                $coupon[$field] = json_encode($coupon[$field], JSON_THROW_ON_ERROR);
+            }
+        }
+
+        $coupons = [];
+        for ($i = 0; $i < $count; $i++) {
             $coupon['code'] = Helper::randomChar(8);
-            array_push($coupons, $coupon);
+            $coupons[] = $coupon;
         }
         try {
-            DB::beginTransaction();
-            if (
-                !Coupon::insert(array_map(function ($item) use ($coupon) {
-                    // format data
-                    if (isset($item['limit_plan_ids']) && is_array($item['limit_plan_ids'])) {
-                        $item['limit_plan_ids'] = json_encode($coupon['limit_plan_ids']);
+            DB::transaction(function () use ($coupons) {
+                // Bound the number of placeholders for drivers with small statement limits.
+                foreach (array_chunk($coupons, 50) as $batch) {
+                    if (!Coupon::insert($batch)) {
+                        throw new \RuntimeException('生成失败');
                     }
-                    if (isset($item['limit_period']) && is_array($item['limit_period'])) {
-                        $item['limit_period'] = json_encode($coupon['limit_period']);
-                    }
-                    return $item;
-                }, $coupons))
-            ) {
-                throw new \Exception();
-            }
-            DB::commit();
+                }
+            });
         } catch (\Exception $e) {
-            DB::rollBack();
+            report($e);
             return $this->fail([500, '生成失败']);
         }
 
-        $data = "名称,类型,金额或比例,开始时间,结束时间,可用次数,可用于订阅,券码,生成时间\r\n";
-        foreach ($coupons as $coupon) {
-            $type = ['', '金额', '比例'][$coupon['type']];
-            $value = ['', ($coupon['value'] / 100), $coupon['value']][$coupon['type']];
-            $startTime = date('Y-m-d H:i:s', $coupon['started_at']);
-            $endTime = date('Y-m-d H:i:s', $coupon['ended_at']);
-            $limitUse = $coupon['limit_use'] ?? '不限制';
-            $createTime = date('Y-m-d H:i:s', $coupon['created_at']);
-            $limitPlanIds = isset($coupon['limit_plan_ids']) ? implode("/", $coupon['limit_plan_ids']) : '不限制';
-            $data .= "{$coupon['name']},{$type},{$value},{$startTime},{$endTime},{$limitUse},{$limitPlanIds},{$coupon['code']},{$createTime}\r\n";
-        }
-        echo $data;
+        return response()->streamDownload(function () use ($coupons, $planIds) {
+            $output = fopen('php://output', 'w');
+            fputcsv($output, ['名称', '类型', '金额或比例', '开始时间', '结束时间', '可用次数', '可用于订阅', '券码', '生成时间'], ',', '"', '');
+            foreach ($coupons as $row) {
+                $amount = (int) $row['type'] === 1;
+                fputcsv($output, [
+                    $row['name'], $amount ? '金额' : '比例', $amount ? $row['value'] / 100 : $row['value'],
+                    date('Y-m-d H:i:s', $row['started_at']), date('Y-m-d H:i:s', $row['ended_at']),
+                    $row['limit_use'] ?? '不限制', $planIds, $row['code'], date('Y-m-d H:i:s', $row['created_at']),
+                ], ',', '"', '');
+            }
+            fclose($output);
+        }, 'coupons.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
 
     public function drop(Request $request)

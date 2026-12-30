@@ -1,18 +1,19 @@
 import { useState } from 'react';
 import { api, downloadBlob } from '../../lib/api';
-import { usePlans } from '../../lib/catalog';
+import { usePlanCatalog } from '../../lib/catalog';
 import { localInputToTs, tsToLocalInput } from '../../lib/format';
 import { PERIODS, type Coupon } from '../../lib/types';
-import { Button, CheckItem, Field, Input, Segmented } from '../../components/ui';
+import { Button, CheckItem, Field, Input, OptionStatus, Segmented } from '../../components/ui';
 import { Drawer, useFeedback } from '../../components/feedback';
 
 const PRESETS: Array<[string, number]> = [['1 周', 7], ['2 周', 14], ['1 个月', 30], ['3 个月', 90], ['6 个月', 180], ['1 年', 365]];
 
-const numOrNull = (v: string): number | null => (v.trim() === '' ? null : Math.max(0, Math.floor(Number(v))));
+const numOrNull = (v: string): number | null => (v.trim() === '' ? null : Number(v));
 
 export function CouponForm({ coupon, onClose, onSaved }: { coupon: Coupon | null; onClose: () => void; onSaved: () => void }) {
   const fb = useFeedback();
-  const plans = usePlans();
+  const planQuery = usePlanCatalog();
+  const { plans } = planQuery;
   const now = Math.floor(Date.now() / 1000);
   const [name, setName] = useState(coupon?.name ?? '');
   const [type, setType] = useState<1 | 2>((coupon?.type as 1 | 2) ?? 1);
@@ -32,15 +33,20 @@ export function CouponForm({ coupon, onClose, onSaved }: { coupon: Coupon | null
   const toggle = <T,>(list: T[], set: (v: T[]) => void, v: T, on: boolean) => set(on ? [...list, v] : list.filter((x) => x !== v));
 
   const submit = async () => {
+    if (busy) return;
     const n = Number(value);
     if (!name.trim()) return setError('请填写优惠券名称');
-    if (value.trim() === '' || isNaN(n) || n <= 0) return setError(type === 1 ? '请填写优惠金额' : '请填写优惠比例');
+    if (value.trim() === '' || !Number.isFinite(n) || n <= 0) return setError(type === 1 ? '请填写优惠金额' : '请填写优惠比例');
+    if (type === 1 && Math.round(n * 100) / 100 !== n) return setError('优惠金额最多保留两位小数');
     if (type === 2 && n > 100) return setError('优惠比例不能超过 100%');
     if (type === 2 && !Number.isInteger(n)) return setError('优惠比例只能是整数');
     if (!startedAt || !endedAt) return setError('请填写有效期');
     if (endedAt <= startedAt) return setError('结束时间必须晚于开始时间');
-    const batch = !coupon && count.trim() !== '' ? Math.floor(Number(count)) : 0;
-    if (batch && (batch < 1 || batch > 500)) return setError('批量生成数量为 1–500');
+    const batch = coupon ? null : numOrNull(count);
+    if (batch !== null && (!Number.isInteger(batch) || batch < 1 || batch > 500)) return setError('批量生成数量须为 1–500 的整数');
+    if ([limitUse, limitUseWithUser].some(v => v.trim() && (!Number.isSafeInteger(Number(v)) || Number(v) < 0))) {
+      return setError('使用次数须为不小于 0 的整数，留空不限制');
+    }
     setBusy(true);
     setError('');
     const payload = {
@@ -77,8 +83,8 @@ export function CouponForm({ coupon, onClose, onSaved }: { coupon: Coupon | null
   };
 
   return (
-    <Drawer open title={coupon ? '编辑优惠券' : '添加优惠券'} subtitle={coupon ? coupon.code : '支持按金额或按比例优惠，可限制套餐、周期和次数'} onClose={onClose} width={680}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{coupon ? '保存' : count.trim() ? '批量生成' : '创建'}</Button></>}
+    <Drawer submitting={busy} open title={coupon ? '编辑优惠券' : '添加优惠券'} subtitle={coupon ? coupon.code : '支持按金额或按比例优惠，可限制套餐、周期和次数'} onClose={onClose} width={680}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>{coupon ? '保存' : count.trim() ? '批量生成' : '创建'}</Button></>}
     >
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <div className="form-section">基本信息</div>
@@ -116,8 +122,9 @@ export function CouponForm({ coupon, onClose, onSaved }: { coupon: Coupon | null
         <Field label="指定套餐" full group hint={planIds.length ? `仅限勾选的 ${planIds.length} 个套餐使用` : '都不勾选表示所有套餐可用'}>
           <div className="check-list">
             {plans.map((p) => <CheckItem key={p.id} label={p.name} checked={planIds.includes(p.id)} onChange={(on) => toggle(planIds, setPlanIds, p.id, on)} />)}
-            {planIds.filter((id) => !plans.some((p) => p.id === id)).map((id) => <CheckItem key={id} label={`#${id}（已删除）`} checked onChange={(on) => toggle(planIds, setPlanIds, id, on)} />)}
-            {!plans.length && <span className="muted small">还没有套餐</span>}
+            <OptionStatus label="套餐" query={planQuery} />
+            {!planQuery.loading && !planQuery.error && planIds.filter((id) => !plans.some((p) => p.id === id)).map((id) => <CheckItem key={id} label={`#${id}（已删除）`} checked onChange={(on) => toggle(planIds, setPlanIds, id, on)} />)}
+            {!planQuery.loading && !planQuery.error && !plans.length && <span className="muted small">还没有套餐</span>}
           </div>
         </Field>
         <Field label="指定周期" full group hint={periods.length ? `仅限勾选的周期使用` : '都不勾选表示所有周期可用'}>

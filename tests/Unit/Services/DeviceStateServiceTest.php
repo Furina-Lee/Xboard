@@ -36,6 +36,28 @@ class DeviceStateServiceTest extends TestCase
         ], $devices);
     }
 
+    public function test_alive_list_batches_hashes_and_only_counts_distinct_current_devices(): void
+    {
+        $now = time();
+        $this->fakeHashes([
+            7 => [
+                '10:192.0.2.1:3000' => $now, '11:192.0.2.1' => (string) $now,
+                '12:[2001:db8::1]:512' => $now, '11:2001:db8::1' => $now,
+                '11:192.0.2.2' => $now - 600, '11:192.0.2.3' => 'invalid', 'bad' => $now, '11:' => $now,
+            ],
+            8 => [],
+            9 => ['11:192.0.2.1' => $now],
+        ]);
+        $users = collect([(object) ['id' => 7], (object) ['id' => 7], (object) ['id' => 8], (object) ['id' => 9]]);
+        $this->assertSame([7 => 2, 9 => 1], (new DeviceStateService())->getAliveList($users));
+    }
+
+    public function test_single_count_skips_partial_entries_without_losing_ipv6_addresses(): void
+    {
+        $this->fakeHashes([7 => ['1:2001:db8::2' => (string) time(), '1:invalid' => 'unknown', 'bad' => time()]]);
+        $this->assertSame(1, (new DeviceStateService())->getDeviceCount(7));
+    }
+
     public function test_single_node_lookup_keeps_its_shape(): void
     {
         $this->fakeDevices([

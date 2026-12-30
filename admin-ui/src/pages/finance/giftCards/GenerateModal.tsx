@@ -17,15 +17,17 @@ export function GenerateModal({ templates, templateId, onClose, onDone }: { temp
   const [error, setError] = useState('');
 
   const submit = async () => {
-    const n = Math.floor(Number(count));
+    if (busy) return;
+    const n = Number(count);
     if (!tid) return setError('请选择模板');
-    if (!(n >= 1 && n <= 10000)) return setError('生成数量为 1–10000');
+    if (!Number.isInteger(n) || n < 1 || n > 10000) return setError('生成数量须为 1–10000 的整数');
     if (!/^[A-Z0-9]*$/.test(prefix)) return setError('前缀只能包含大写字母和数字');
     if (prefix.length > 10) return setError('前缀最多 10 个字符');
-    const mu = Math.floor(Number(maxUsage));
-    if (!(mu >= 1 && mu <= 1000)) return setError('最大使用次数为 1–1000');
+    const mu = Number(maxUsage);
+    if (!Number.isInteger(mu) || mu < 1 || mu > 1000) return setError('最大使用次数须为 1–1000 的整数');
+    if (hours.trim() && (!Number.isSafeInteger(Number(hours)) || Number(hours) < 1)) return setError('有效期须为正整数小时，留空长期有效');
     const payload: Record<string, unknown> = { template_id: Number(tid), count: n, prefix, max_usage: mu };
-    if (hours.trim()) payload.expires_hours = Math.max(1, Math.floor(Number(hours)));
+    if (hours.trim()) payload.expires_hours = Number(hours);
     if (csv) payload.download_csv = true;
     setBusy(true);
     setError('');
@@ -48,8 +50,8 @@ export function GenerateModal({ templates, templateId, onClose, onDone }: { temp
   };
 
   return (
-    <Modal open title="生成兑换码" onClose={onClose} width={520}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>生成</Button></>}
+    <Modal submitting={busy} open title="生成兑换码" onClose={onClose} width={520}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} onClick={submit}>生成</Button></>}
     >
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Field label="模板" required full hint={usable.length < templates.length ? '已停用的模板不能生成兑换码' : undefined}>

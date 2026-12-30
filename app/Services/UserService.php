@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Plugin\HookManager;
 use App\Services\TrafficResetService;
 use App\Models\TrafficResetLog;
+use App\Support\TrafficAccounting;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -118,8 +119,8 @@ class UserService
     public function trafficFetch(Server $server, string $protocol, array $data, ?string $reportId = null)
     {
         $nodeId = $server->id;
-        $server->rate = $server->getCurrentRate();
-        $server = $server->toArray();
+        $recordAt = TrafficAccounting::periodStart('d');
+        $server = ['rate' => $server->getCurrentRate()] + $server->toArray();
 
         list($server, $protocol, $data) = HookManager::filter('traffic.process.before', [$server, $protocol, $data]);
         // Compatible with legacy hook
@@ -144,17 +145,23 @@ class UserService
 
         // Accounting has committed. A notification or statistics failure must
         // not make the node retry bytes that were already charged.
+        $userIds = array_keys($data);
         try {
-            NodeSyncService::notifyQuotaExceeded(array_keys($data));
+            NodeSyncService::notifyQuotaExceeded($userIds, [NodeSyncService::class, 'queueQuotaCheck']);
         } catch (\Throwable $error) {
             report($error);
+            try {
+                NodeSyncService::queueQuotaCheck($userIds);
+            } catch (\Throwable $queueError) {
+                report($queueError);
+            }
         }
 
         if ($recorded) {
             foreach (array_chunk($data, 1000, true) as $chunk) {
                 try {
-                    StatUserJob::dispatch($server, $chunk, $protocol, 'd');
-                    StatServerJob::dispatch($server, $chunk, $protocol, 'd');
+                    StatUserJob::dispatch($server, $chunk, $protocol, 'd', $recordAt);
+                    StatServerJob::dispatch($server, $chunk, $protocol, 'd', $recordAt);
                 } catch (\Throwable $error) {
                     report($error);
                 }
@@ -189,7 +196,7 @@ class UserService
     /**
      * 创建用户
      */
-    public function createUser(array $data): User
+    public function createUser(array $data, bool $allowTrial = true): User
     {
         $user = new User();
 
@@ -210,7 +217,7 @@ class UserService
         // 处理计划
         if (isset($data['plan_id'])) {
             $this->setPlanForUser($user, $data['plan_id'], $data['expired_at'] ?? null);
-        } else {
+        } elseif ($allowTrial) {
             $this->setTryOutPlan(user: $user);
         }
 
@@ -268,6 +275,14 @@ class UserService
      */
     public function assignPlan(User $user, Plan $plan, int $validityDays): User
     {
+        $this->applyPlanAttributes($user, $plan, $validityDays);
+        $user->save();
+        return $user;
+    }
+
+    /** Let callers with a pending traffic reset persist the whole change in one update. */
+    public function applyPlanAttributes(User $user, Plan $plan, int $validityDays): void
+    {
         $user->plan_id = $plan->id;
         $user->group_id = $plan->group_id;
         $user->transfer_enable = $plan->transfer_enable * 1073741824;
@@ -275,11 +290,8 @@ class UserService
         $user->device_limit = $plan->device_limit;
 
         if ($validityDays > 0) {
-            $user = $this->extendSubscription($user, $validityDays);
+            $this->extendSubscription($user, $validityDays);
         }
-
-        $user->save();
-        return $user;
     }
 
     /**
@@ -312,7 +324,7 @@ class UserService
         $user->transfer_enable = $plan->transfer_enable * 1073741824;
         $user->plan_id = $plan->id;
         $user->group_id = $plan->group_id;
-        $user->expired_at = time() + (admin_setting('try_out_hour', 1) * 3600);
+        $user->expired_at = time() + (int) round((float) admin_setting('try_out_hour', 1) * 3600);
         $user->speed_limit = $plan->speed_limit;
         $user->device_limit = $plan->device_limit;
     }

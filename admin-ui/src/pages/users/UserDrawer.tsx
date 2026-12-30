@@ -6,7 +6,7 @@ import { Badge, Button, Empty, Field, KV, Spinner, Tabs, Textarea } from '../../
 import { DataTable, Pagination } from '../../components/DataTable';
 import { api, type Paged } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
-import { copyText, formatBytes, formatCents, formatDate, formatRelative, formatYuan } from '../../lib/format';
+import { copyText, formatBytes, formatCents, formatDate, formatRelative, formatYuan, trafficUsed } from '../../lib/format';
 import { ORDER_STATUS, ORDER_TYPE, periodLabel, type Order, type User } from '../../lib/types';
 import { ExpireCell, TrafficCell } from './cells';
 import { UserEditForm } from './UserEditForm';
@@ -30,13 +30,16 @@ interface Props {
 export function fetchUser(id: number, signal?: AbortSignal): Promise<User | null> {
   return api
     .post<Paged<User>>('/user/fetch', { pageSize: 1, current: 1, filter: [{ id: 'id', value: `eq:${id}` }], sort: [] }, { signal })
-    .then((r) => r.data[0] ?? null);
+    .then((r) => {
+      if (!Array.isArray(r.data)) throw new Error('用户资料返回格式异常');
+      return r.data.find((u) => Number(u?.id) === Number(id)) ?? null;
+    });
 }
 
 export function UserDrawer({ userId, initialTab, onClose, onChanged, onDeleted, onAssignOrder, onShowInvites }: Props) {
   const fb = useFeedback();
   const [tab, setTab] = useState<DrawerTab>(initialTab);
-  const { data: user, loading, reload } = useAsync((signal) => fetchUser(userId, signal), [userId]);
+  const { data: user, loading, error, reload } = useAsync((signal) => fetchUser(userId, signal), [userId]);
 
   const changed = () => {
     reload();
@@ -92,7 +95,9 @@ export function UserDrawer({ userId, initialTab, onClose, onChanged, onDeleted, 
         )
       }
     >
-      {!user ? (
+      {error ? (
+        <Empty title="用户资料加载失败" description={error instanceof Error ? error.message : undefined} action={<Button onClick={reload}>重新加载</Button>} />
+      ) : !user || Number(user.id) !== Number(userId) ? (
         loading ? <Spinner /> : <Empty title="用户不存在或已被删除" />
       ) : (
         <>
@@ -183,7 +188,7 @@ function Overview({ user, actions }: { user: User; actions: React.ReactNode }) {
 function UserOrders({ userId }: { userId: number }) {
   const navigate = useNavigate();
   const [page, setPage] = useState(1);
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.post<Paged<Order>>('/order/fetch', { pageSize: 10, current: page, filter: [{ id: 'user_id', value: `eq:${userId}` }], sort: [] }, { signal }),
     [userId, page],
   );
@@ -193,6 +198,8 @@ function UserOrders({ userId }: { userId: number }) {
         rows={data?.data ?? []}
         rowKey={(o) => o.id}
         loading={loading}
+        error={error}
+        onRetry={reload}
         empty={<Empty title="该用户还没有订单" />}
         columns={[
           { key: 'trade_no', title: '订单号', render: (o) => <span className="mono">{o.trade_no.slice(0, 10)}…</span> },
@@ -215,7 +222,7 @@ interface StatRow { id: number; record_at: number; u: number; d: number; server_
 
 function UserTraffic({ userId }: { userId: number }) {
   const [page, setPage] = useState(1);
-  const { data, loading } = useAsync(
+  const { data, loading, error, reload } = useAsync(
     (signal) => api.post<Paged<StatRow>>('/stat/getStatUser', { user_id: userId, pageSize: 20, page }, { signal }),
     [userId, page],
   );
@@ -225,13 +232,15 @@ function UserTraffic({ userId }: { userId: number }) {
         rows={data?.data ?? []}
         rowKey={(r) => r.id}
         loading={loading}
+        error={error}
+        onRetry={reload}
         empty={<Empty title="暂无流量记录" />}
         columns={[
           { key: 'date', title: '日期', render: (r) => formatDate(r.record_at, false) },
           { key: 'u', title: '上行', align: 'right', render: (r) => formatBytes(r.u) },
           { key: 'd', title: '下行', align: 'right', render: (r) => formatBytes(r.d) },
           { key: 'rate', title: '倍率', align: 'right', render: (r) => `${r.server_rate}×` },
-          { key: 'total', title: '计费流量', align: 'right', render: (r) => <b>{formatBytes((Number(r.u) + Number(r.d)) * Number(r.server_rate || 1))}</b> },
+          { key: 'total', title: '计费流量', align: 'right', render: (r) => <b>{formatBytes(trafficUsed(r) * Number(r.server_rate ?? 1))}</b> },
         ]}
       />
       {(data?.total ?? 0) > 20 && <Pagination page={page} pageSize={20} total={data!.total} onChange={(p) => setPage(p)} pageSizes={[20]} />}
@@ -248,16 +257,19 @@ function TrafficReset({ user, onDone }: { user: User; onDone: () => void }) {
   const fb = useFeedback();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const { data, loading, reload } = useAsync(
-    (signal) => api.get<{ data: ResetHistory }>(`/traffic-reset/user/${user.id}/history`, { params: { limit: 10 }, signal }),
+  const { data: h, loading, error, reload } = useAsync(
+    async (signal) => {
+      const { data } = await api.get<{ data: ResetHistory }>(`/traffic-reset/user/${user.id}/history`, { params: { limit: 10 }, signal });
+      if (!data?.user || !Array.isArray(data.history)) throw new Error('重置记录返回格式异常');
+      return data;
+    },
     [user.id],
   );
-  const h = data?.data;
 
   const reset = async () => {
     const ok = await fb.confirm({
       title: '重置流量？',
-      description: <>将把 <b>{user.email}</b> 已用的 {formatBytes(user.u + user.d)} 清零。此操作不可撤销，会记录到流量重置日志。</>,
+      description: <>将把 <b>{user.email}</b> 已用的 {formatBytes(trafficUsed(user))} 清零。此操作不可撤销，会记录到流量重置日志。</>,
       confirmText: '确认重置',
       danger: true,
     });
@@ -280,7 +292,7 @@ function TrafficReset({ user, onDone }: { user: User; onDone: () => void }) {
     <>
       <KV
         items={[
-          ['当前已用', formatBytes(user.u + user.d)],
+          ['当前已用', formatBytes(trafficUsed(user))],
           ['累计重置次数', h ? String(h.user.reset_count ?? 0) : '-'],
           ['上次重置', h ? formatDate(h.user.last_reset_at) : '-'],
           ['下次自动重置', h ? (h.user.next_reset_at ? formatDate(h.user.next_reset_at) : '无定时重置') : '-'],
@@ -295,7 +307,8 @@ function TrafficReset({ user, onDone }: { user: User; onDone: () => void }) {
         </div>
       </div>
       <div className="section-title" style={{ marginTop: 22 }}>最近 10 次重置</div>
-      {loading && !h ? <Spinner /> : !h?.history.length ? <Empty title="还没有重置记录" /> : (
+      {error ? <Empty title="重置记录加载失败" description={error instanceof Error ? error.message : undefined} action={<Button onClick={reload}>重新加载</Button>} />
+        : loading && !h ? <Spinner /> : !h?.history.length ? <Empty title="还没有重置记录" /> : (
         <DataTable
           rows={h.history}
           rowKey={(r) => r.id}

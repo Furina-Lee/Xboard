@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check, Palette, Settings2, Trash2, Upload } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAsync } from '../../lib/hooks';
 import type { ThemeInfo } from '../../lib/types';
-import { Badge, Button, Card, Empty, Field, Input, Menu, PageHeader, Select, Spinner, Textarea } from '../../components/ui';
+import { Badge, Button, Card, Empty, Field, Input, LoadFailure, Menu, PageHeader, Select, Spinner, Textarea } from '../../components/ui';
 import { Drawer, useFeedback } from '../../components/feedback';
 
 interface ThemesResp {
@@ -20,19 +20,16 @@ function previewImages(t: ThemeInfo): string[] {
 
 function ThemeConfigDrawer({ themeKey, theme, onClose }: { themeKey: string; theme: ThemeInfo; onClose: () => void }) {
   const fb = useFeedback();
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+  const { data: values, setData: setValues, loading, error: loadError, reload } = useAsync(
+    (signal) => api.post<{ data: Record<string, string> | null }>('/theme/getThemeConfig', { name: themeKey }, { signal })
+      .then((r) => r.data ?? {}),
+    [themeKey],
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    api.post<{ data: Record<string, string> | null }>('/theme/getThemeConfig', { name: themeKey })
-      .then((r) => setValues(r.data ?? {}))
-      .catch((e) => setError(e instanceof Error ? e.message : '主题配置加载失败'))
-      .finally(() => setLoading(false));
-  }, [themeKey]);
-
   const submit = async () => {
+    if (busy || loading || loadError || !values || !configs.length) return;
     setBusy(true);
     setError('');
     try {
@@ -48,10 +45,10 @@ function ThemeConfigDrawer({ themeKey, theme, onClose }: { themeKey: string; the
 
   const configs = theme.configs ?? [];
   return (
-    <Drawer open title={`${theme.name || themeKey} 主题设置`} subtitle="修改后用户端刷新即可看到效果" onClose={onClose} width={620}
-      footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={loading || !configs.length} onClick={submit}>保存</Button></>}
+    <Drawer submitting={busy} open title={`${theme.name || themeKey} 主题设置`} subtitle="修改后用户端刷新即可看到效果" onClose={onClose} width={620}
+      footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>取消</Button><Button variant="primary" loading={busy} disabled={loading || !!loadError || !values || !configs.length} onClick={submit}>保存</Button></>}
     >
-      {loading ? <Spinner /> : configs.length === 0 ? <Empty title="这个主题没有可配置的项目" /> : (
+      {loading ? <Spinner /> : loadError || !values ? <LoadFailure title="主题设置加载失败" error={loadError} onRetry={reload} /> : configs.length === 0 ? <Empty title="这个主题没有可配置的项目" /> : (
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); submit(); }}>
           {configs.map((c) => {
             const v = values[c.field_name] ?? c.default_value ?? '';
@@ -74,7 +71,6 @@ function ThemeConfigDrawer({ themeKey, theme, onClose }: { themeKey: string; the
           {error && <div className="form-error field-full" role="alert">{error}</div>}
         </form>
       )}
-      {!loading && error && !configs.length && <div className="form-error" role="alert">{error}</div>}
     </Drawer>
   );
 }
@@ -129,7 +125,7 @@ function LegacyThemes() {
 
 export default function ThemesPage() {
   const fb = useFeedback();
-  const { data, loading, reload } = useAsync((signal) => api.get<{ data: ThemesResp }>('/theme/getThemes', { signal }).then((r) => r.data), []);
+  const { data, loading, error, reload } = useAsync((signal) => api.get<{ data: ThemesResp }>('/theme/getThemes', { signal }).then((r) => r.data), []);
   const [configuring, setConfiguring] = useState<string | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -193,7 +189,7 @@ export default function ThemesPage() {
       />
       <LegacyThemes />
       <h2>用户端主题</h2>
-      {loading && !data ? <Card><Spinner /></Card> : themes.length === 0 ? (
+      {loading ? <Card><Spinner /></Card> : error ? <Card><LoadFailure title="用户端主题加载失败" error={error} onRetry={reload} /></Card> : themes.length === 0 ? (
         <Card><Empty title="没有可用的主题" icon={<Palette size={22} />} /></Card>
       ) : (
         <div className="theme-grid">
@@ -230,7 +226,7 @@ export default function ThemesPage() {
           })}
         </div>
       )}
-      {current && <ThemeConfigDrawer themeKey={current[0]} theme={current[1]} onClose={() => setConfiguring(null)} />}
+      {current && <ThemeConfigDrawer key={current[0]} themeKey={current[0]} theme={current[1]} onClose={() => setConfiguring(null)} />}
     </>
   );
 }

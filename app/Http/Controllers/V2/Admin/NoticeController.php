@@ -2,12 +2,12 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\NoticeSave;
 use App\Models\Notice;
+use App\Services\AdminSortService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class NoticeController extends Controller
 {
@@ -22,29 +22,31 @@ class NoticeController extends Controller
 
     public function save(NoticeSave $request)
     {
-        $data = $request->only([
-            'title',
-            'content',
-            'img_url',
-            'tags',
-            'show',
-            'popup'
-        ]);
+        $data = $request->safe()->except('id');
+        if (array_key_exists('popup', $data) && !Schema::hasColumn((new Notice())->getTable(), 'popup')) {
+            unset($data['popup']);
+        }
         if (!$request->input('id')) {
             if (!Notice::create($data)) {
                 return $this->fail([500, '保存失败']);
             }
         } else {
-            try {
-                Notice::find($request->input('id'))->update($data);
-            } catch (\Exception $e) {
+            $notice = Notice::find($request->input('id'));
+            if (!$notice) {
+                return $this->fail([404, '公告已删除或不存在']);
+            }
+            if (!$notice->update($data)) {
                 return $this->fail([500, '保存失败']);
             }
         }
         return $this->success(true);
     }
 
-
+    public function update(NoticeSave $request)
+    {
+        $request->validate(['id' => 'required|integer|min:1']);
+        return $this->save($request);
+    }
 
     public function show(Request $request)
     {
@@ -80,22 +82,7 @@ class NoticeController extends Controller
 
     public function sort(Request $request)
     {
-        $params = $request->validate([
-            'ids' => 'required|array'
-        ]);
-
-        try {
-            DB::beginTransaction();
-            foreach ($params['ids'] as $k => $v) {
-                $notice = Notice::findOrFail($v);
-                $notice->update(['sort' => $k + 1]);
-            }
-            DB::commit();
-            return $this->success(true);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            \Log::error($e);
-            return $this->fail([500, '排序保存失败']);
-        }
+        AdminSortService::byIds(Notice::class, $request->input('ids'));
+        return $this->success(true);
     }
 }
