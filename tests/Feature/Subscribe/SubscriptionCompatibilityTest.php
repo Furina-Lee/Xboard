@@ -47,7 +47,7 @@ class SubscriptionCompatibilityTest extends TestCase
         $this->assertSame($old, $this->ruleSets('SFM/2.0 (sing-box 1.13.21; language en)'));
 
         $expected = array_map(static function (array $rule): array {
-            $rule['http_client'] = ['detour' => $rule['download_detour']];
+            $rule['http_client'] = 'rule-set-download';
             unset($rule['download_detour']);
             return $rule;
         }, $old);

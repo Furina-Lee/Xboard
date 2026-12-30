@@ -314,7 +314,7 @@ class SingBox extends AbstractProtocol
 
     /**
      * 根据客户端版本自适应配置格式
-     * 模板基准格式: 1.13.0+ (最新)
+     * 模板基准格式: 1.13.0+；>= 1.14.0 时把 rule-set 的 download_detour 升级为 http_client
      */
     protected function adaptConfigForVersion(): void
     {
@@ -328,9 +328,9 @@ class SingBox extends AbstractProtocol
             $this->upgradeSpecialOutboundsToActions();
         }
 
-        // 仅在新内核下升级远程规则集的下载设置，旧内核不识别 http_client。
-        if (version_compare($coreVersion, '1.14', '>=')) {
-            $this->upgradeRuleSetHttpClients();
+        // 仅在新内核下升级远程规则集的下载设置，旧内核不识别新字段。
+        if (version_compare($coreVersion, '1.14.0', '>=')) {
+            $this->config = self::upgradeRuleSetDownloadDetour($this->config);
         }
 
         // < 1.11.0: rule action 降级为旧出站; 恢复废弃字段
@@ -407,20 +407,51 @@ class SingBox extends AbstractProtocol
         }
     }
 
-    private function upgradeRuleSetHttpClients(): void
+    /**
+     * sing-box >= 1.14.0: remote rule-set 的 download_detour 迁移为 http_client。
+     * 每个不同的 detour 共用一个顶层 HTTP client，避免 1.14+ 使用已废弃字段。
+     * 旧内核不会调用此方法，仍收到模板里的 download_detour。
+     */
+    public static function upgradeRuleSetDownloadDetour(array $config): array
     {
-        if (!is_array($this->config['route']['rule_set'] ?? null)) {
-            return;
+        if (empty($config['route']['rule_set']) || !is_array($config['route']['rule_set'])) {
+            return $config;
         }
 
-        foreach ($this->config['route']['rule_set'] as &$rule) {
-            if (($rule['type'] ?? null) !== 'remote' || !isset($rule['download_detour'])) {
+        $clients = [];
+        $existing = array_column($config['http_clients'] ?? [], 'tag');
+        foreach ($config['route']['rule_set'] as &$rule) {
+            if (($rule['type'] ?? '') !== 'remote' || !isset($rule['download_detour'])) {
                 continue;
             }
-            $rule['http_client'] ??= ['detour' => $rule['download_detour']];
+            $detour = $rule['download_detour'];
             unset($rule['download_detour']);
+            if (isset($rule['http_client'])) {
+                continue;
+            }
+            if (!isset($clients[$detour])) {
+                $tag = 'rule-set-download';
+                for ($i = 2; in_array($tag, $existing, true) || in_array($tag, $clients, true); $i++) {
+                    $tag = 'rule-set-download-' . $i;
+                }
+                $clients[$detour] = $tag;
+            }
+            $rule['http_client'] = $clients[$detour];
         }
         unset($rule);
+
+        if (empty($clients)) {
+            return $config;
+        }
+
+        foreach ($clients as $detour => $tag) {
+            $config['http_clients'][] = ['tag' => $tag, 'detour' => $detour];
+        }
+        if (empty($config['route']['default_http_client'])) {
+            $config['route']['default_http_client'] = reset($clients);
+        }
+
+        return $config;
     }
 
     /**
