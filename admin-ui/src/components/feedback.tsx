@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { Button } from './ui';
@@ -146,13 +146,30 @@ interface OverlayProps {
   width?: number;
 }
 
+/** 在手机键盘展开时，第一次点遮罩只负责收起键盘。 */
+function handleBackdropPointerDown(e: ReactPointerEvent<HTMLDivElement>, onClose: () => void) {
+  if (e.target !== e.currentTarget) return;
+  if (isTouchDevice()) {
+    const active = document.activeElement as HTMLElement | null;
+    const editable = active?.matches('input, textarea, select, [contenteditable="true"]');
+    const vv = window.visualViewport;
+    const keyboardOpen = !!editable && !!vv && vv.height < window.innerHeight * 0.82;
+    if (keyboardOpen) {
+      active?.blur();
+      e.preventDefault();
+      return;
+    }
+  }
+  onClose();
+}
+
 export function Modal({ open, title, subtitle, onClose, children, footer, width = 560 }: OverlayProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   useOverlay(open, onClose);
   useTouchPanel(panelRef, open);
   if (!open) return null;
   return createPortal(
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay" onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}>
       <div ref={panelRef} className="modal" role="dialog" aria-modal="true" style={{ maxWidth: width }}>
         <div className="overlay-head">
           <div>
@@ -177,7 +194,7 @@ export function Drawer({ open, title, subtitle, onClose, children, footer, width
   useTouchPanel(panelRef, open);
   if (!open) return null;
   return createPortal(
-    <div className="overlay overlay-drawer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay overlay-drawer" onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}>
       <aside ref={panelRef} className="drawer" role="dialog" aria-modal="true" style={{ maxWidth: width }}>
         <div className="overlay-head">
           <div style={{ minWidth: 0 }}>

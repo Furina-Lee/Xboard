@@ -19,6 +19,7 @@ class AdminOperationsAssetsTest extends TestCase
         $this->assertSame($entry . '/next', $next);
         $response = $this->get($entry)->assertOk()->assertViewIs('admin-next')
             ->assertSee('href="' . $legacy . '#/"', false);
+        $this->assertStringContainsString('interactive-widget=resizes-content', $response->getContent());
         foreach ([0, 1] as $oldSetting) {
             admin_setting(['experimental_features' => $oldSetting]);
             $this->get($entry)->assertOk()->assertViewIs('admin-next');

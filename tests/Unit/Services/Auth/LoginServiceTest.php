@@ -53,6 +53,19 @@ class LoginServiceTest extends TestCase
         $this->assertNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', $user->email)));
     }
 
+    public function test_reset_password_revokes_existing_device_tokens(): void
+    {
+        $user = $this->createUser('revoke@example.com', 'old-password');
+        $user->createToken('phone');
+        $user->createToken('laptop');
+        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), 123456, 300);
+
+        [$success] = $this->service->resetPassword($user->email, '123456', 'new-password');
+
+        $this->assertTrue($success);
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+    }
+
     public function test_reset_password_uses_canonical_email_for_verification_code(): void
     {
         $user = $this->createUser('José@example.com', 'old-password');
