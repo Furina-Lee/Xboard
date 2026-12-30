@@ -4,6 +4,7 @@ namespace App\Services\Plugin;
 
 use App\Models\Plugin;
 use App\Support\SecretFields;
+use App\Utils\Helper;
 use Illuminate\Support\Facades\File;
 
 class PluginConfigService
@@ -112,10 +113,7 @@ class PluginConfigService
             return null;
         }
 
-        $securePath = trim((string) admin_setting(
-            'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', (string) config('app.key')))
-        ), '/');
+        $securePath = trim(Helper::adminPath(), '/');
         $secureSegments = implode('/', array_map('rawurlencode', explode('/', $securePath)));
         $assetBase = '/' . $secureSegments . '/plugin-assets/' . rawurlencode($pluginCode);
         $styleFile = $pluginPath . '/resources/assets/admin.css';

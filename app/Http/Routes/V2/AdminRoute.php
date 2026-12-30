@@ -27,6 +27,7 @@ use App\Http\Controllers\V2\Admin\PaymentController;
 use App\Http\Controllers\V2\Admin\SystemController;
 use App\Http\Controllers\V2\Admin\ThemeController;
 use App\Http\Controllers\V2\Admin\TrafficResetController;
+use App\Utils\Helper;
 use Illuminate\Contracts\Routing\Registrar;
 
 class AdminRoute
@@ -34,7 +35,7 @@ class AdminRoute
     public function map(Registrar $router)
     {
         $router->group([
-            'prefix' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))),
+            'prefix' => Helper::adminPath(),
             'middleware' => ['admin', 'log'],
         ], function ($router) {
             $router->get('/admin-theme', [AdminThemeController::class, 'index'])->name('admin-theme.index');

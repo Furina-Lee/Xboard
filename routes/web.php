@@ -2,6 +2,7 @@
 
 use App\Services\ThemeService;
 use App\Services\UpdateService;
+use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Log;
@@ -60,7 +61,7 @@ Route::get('/', function (Request $request) {
     abort(500, '主题加载失败');
 });
 
-$adminPath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
+$adminPath = Helper::adminPath();
 $renderAdmin = function (Request $request) use ($adminPath) {
     $next = $request->routeIs('admin.next') || !$request->boolean('legacy');
     $settings = [

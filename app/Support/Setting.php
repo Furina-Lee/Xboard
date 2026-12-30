@@ -15,7 +15,7 @@ class Setting
     // These fields are literal text, including names such as "[2027]" or "123".
     private const TEXT_KEYS = [
         'app_name', 'app_description', 'frontend_theme', 'current_theme',
-        'currency', 'currency_symbol', 'secure_path', 'subscribe_path',
+        'currency', 'currency_symbol', 'secure_path', 'frontend_admin_path', 'subscribe_path',
     ];
 
     private Repository $cache;

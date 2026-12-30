@@ -10,6 +10,16 @@ class Helper
 {
     private const SUBSCRIPTION_TOKEN_PATTERN = '/\A[a-f0-9]{32}\z/i';
 
+    public static function adminPath(): string
+    {
+        // Artisan also registers routes while the image is built, before
+        // installation has provided a site configuration.
+        return (string) admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', (string) config('app.key')))
+        );
+    }
+
     public static function validateSubscriptionToken(mixed $token): ?string
     {
         $validator = Validator::make(['token' => $token], [
