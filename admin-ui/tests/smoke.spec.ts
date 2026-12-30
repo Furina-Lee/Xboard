@@ -452,7 +452,7 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
       case '/system/getQueueWorkload':
         return json({ data: [{ name: 'default', length: 3, wait: 1, processes: 2 }] });
       case '/system/getQueueMasters':
-        return json([]);
+        return json({ data: [{ name: 'xboard-master', pid: 1234, status: 'running', supervisors: [] }] });
       case '/system/getHorizonFailedJobs':
         return json({ data: [{ id: 'job-1', queue: 'send_email', name: 'App\\Jobs\\SendEmailJob', exception: 'Connection refused\n#0 trace', payload: '{"a":1}', failed_at: String(NOW - 60) }], total: 1, current: 1, page_size: 20 });
       case '/system/getAuditLog':
@@ -1150,6 +1150,7 @@ test('系统状态：运行状态、失败任务、操作日志 @mobile', async 
   await page.goto('/assets/admin-next/#/system');
   await expect(page.getByText('运行中').first()).toBeVisible();
   await expect(page.getByText('没有检测到运行中的 Horizon')).toBeVisible();
+  await expect(page.getByText('xboard-master')).toBeVisible();
   await page.getByRole('tab', { name: '失败任务' }).click();
   await page.getByText('send_email').click();
   await expect(page.locator('.job-detail')).toContainText('Connection refused');

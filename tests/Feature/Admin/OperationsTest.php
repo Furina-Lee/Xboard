@@ -23,6 +23,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Laravel\Horizon\Contracts\MasterSupervisorRepository;
+use Laravel\Horizon\Contracts\SupervisorRepository;
 use Tests\TestCase;
 
 class OperationsTest extends TestCase
@@ -66,6 +68,21 @@ class OperationsTest extends TestCase
         $this->getJson("$url/server/trend/overview")->assertOk()->assertJsonPath('data.nodes', []);
         $this->getJson("$url/alert/fetch")->assertOk();
         $this->assertDatabaseCount('v2_vps_asset', 1);
+    }
+
+    public function test_queue_masters_endpoint_uses_admin_auth_without_horizon_view_gate(): void
+    {
+        $this->actingAs($this->admin(), 'sanctum');
+        $this->mock(MasterSupervisorRepository::class, function ($mock) {
+            $mock->shouldReceive('all')->once()->andReturn([]);
+        });
+        $this->mock(SupervisorRepository::class, function ($mock) {
+            $mock->shouldReceive('all')->once()->andReturn([]);
+        });
+
+        $this->getJson($this->adminUrl() . '/system/getQueueMasters')
+            ->assertOk()
+            ->assertJsonPath('data', []);
     }
 
     public function test_heartbeat_survives_cache_expiry_without_outage_or_recovery_alerts(): void
