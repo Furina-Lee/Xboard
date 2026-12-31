@@ -12,6 +12,7 @@ use App\Models\AdminAuditLog;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Plan;
+use App\Models\User;
 use App\Services\EpayProtocol;
 use App\Services\PaymentService;
 use App\Services\Plugin\PluginManager;
@@ -158,6 +159,31 @@ class EpayV2Test extends TestCase
         $this->assertMerchantRequest($query);
         $this->assertSame('local-order', $query['out_trade_no']);
         $this->assertSame('1001', $query['pid']);
+        $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
+        Bus::assertDispatchedSync(OrderHandleJob::class, 1);
+    }
+
+    public function test_v2_checkout_and_signed_receipt_use_the_gross_with_a_fixed_fee(): void
+    {
+        $buyer = User::create([
+            'email' => 'checkout@example.test', 'password' => 'test', 'uuid' => str_repeat('b', 36),
+            'token' => str_repeat('a', 32),
+        ]);
+        $this->actingAs($buyer, 'sanctum');
+        $this->order->update(['user_id' => $buyer->id, 'total_amount' => 2000]);
+        $this->payment->update(['handling_fee_percent' => '5.00', 'handling_fee_fixed' => 30]);
+        $result = $this->postJson('/api/v1/user/order/checkout', [
+            'trade_no' => 'local-order', 'method' => $this->payment->id, 'expected_total' => 2137,
+        ])->assertOk()->assertJsonPath('type', 1);
+        parse_str(parse_url($result->json('data'), PHP_URL_QUERY), $fields);
+        $this->assertMerchantRequest($fields);
+        $this->assertSame('21.37', $fields['money']);
+        $this->assertSame(137, $this->order->refresh()->handling_amount);
+        $this->assertSame(2000, (int) $this->order->total_amount);
+        $this->assertEmpty($this->history);
+        $this->receipt['money'] = '21.37';
+        $this->respond($this->queryReply());
+        $this->assertSame('success', $this->notify());
         $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
         Bus::assertDispatchedSync(OrderHandleJob::class, 1);
     }

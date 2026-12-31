@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\PaymentFee;
 use Illuminate\Database\Eloquent\Model;
 
 class Payment extends Model
@@ -19,6 +20,17 @@ class Payment extends Model
     protected $hidden = [
         'config',
     ];
+
+    public function handlingFee(int $net): ?int
+    {
+        return PaymentFee::calculate($net, $this->handling_fee_fixed, $this->handling_fee_percent);
+    }
+
+    public function hasValidFees(): bool
+    {
+        // If even the smallest payable order exceeds the fee column, no order can use this channel.
+        return $this->handlingFee(1) !== null;
+    }
 
     /** Some older channels stored a JSON string inside the JSON column. */
     public function configuration(): ?array

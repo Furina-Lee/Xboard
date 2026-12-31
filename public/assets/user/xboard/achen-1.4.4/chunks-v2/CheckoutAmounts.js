@@ -1,10 +1,20 @@
 // All amounts are integer cents. Only the channel fee is estimated in the browser.
 const amounts = ['original_amount', 'coupon_amount', 'vip_amount', 'surplus_amount', 'balance_amount', 'payable_amount'];
 
+// Mirror App\Support\PaymentFee. Money is in cents and the rate is in basis points.
 export function handlingFee(amount, method) {
-  if (!method || Number(amount) <= 0) return 0;
-  const fee = Number(amount) * (Number(method.handling_fee_percent || 0) / 100) + Number(method.handling_fee_fixed || 0);
-  return Math.round(fee + Math.abs(fee) * Number.EPSILON);
+  const net = Number(amount);
+  if (!method || net === 0) return 0;
+  const fixed = method.handling_fee_fixed ?? 0;
+  const match = /^([0-9]+)(?:\.([0-9]{1,2}))?$/.exec(String(method.handling_fee_percent ?? 0));
+  const max = 2147483647;
+  if (!Number.isSafeInteger(net) || net < 0 || net > max ||
+      !/^[0-9]+$/.test(String(fixed)) || Number(fixed) > max || !match || Number(match[1]) >= 100) return null;
+  const rate = Number(match[1]) * 100 + Number((match[2] || '').padEnd(2, '0'));
+  const divisor = 10000 - rate;
+  const gross = Math.floor(((net + Number(fixed)) * 10000 + Math.floor(divisor / 2)) / divisor);
+  const fee = gross - net;
+  return fee <= max ? fee : null;
 }
 
 export function createPricing({ ref, preview, checkCoupon, paymentMethods, invalid, unavailable }) {
@@ -102,11 +112,15 @@ export function createPricing({ ref, preview, checkCoupon, paymentMethods, inval
     }, delay);
   }
 
-  function method() {
-    return quote.value?.payable_amount > 0
-      ? methods.value.find(m => String(m.id) === methodId.value)
-      : undefined;
+  function availableMethods() {
+    const net = quote.value?.payable_amount;
+    return net > 0 ? methods.value.filter(m => handlingFee(net, m) !== null) : [];
   }
 
-  return { quote, alternatives, error, busy, methods, methodId, method, checkingMethods, refresh, stop, reset };
+  function method() {
+    const available = availableMethods();
+    return available.find(m => String(m.id) === methodId.value) ?? available[0];
+  }
+
+  return { quote, alternatives, error, busy, methods, availableMethods, methodId, method, checkingMethods, refresh, stop, reset };
 }

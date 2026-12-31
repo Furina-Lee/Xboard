@@ -81,7 +81,7 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
     if (!gateway) return setError('请选择支付接口');
     if (formLoading || Object.keys(fields).length === 0) return setError('请等待支付表单加载成功');
     if (notifyDomain && !/^https?:\/\/\S+/.test(notifyDomain)) return setError('自定义通知域名需要以 http:// 或 https:// 开头');
-    if (feePercent && !validPrice(feePercent, 100)) return setError('百分比手续费须为 0 至 100，最多两位小数');
+    if (feePercent && !validPrice(feePercent, 99.99)) return setError('百分比手续费须为 0 至 99.99，最多两位小数');
     if (feeFixed && !validPrice(feeFixed)) return setError('固定手续费须为 0 至 21474836.47 元，最多两位小数');
     const pct = feePercent === '' ? null : Number(feePercent);
     const fixed = feeFixed === '' ? null : Math.round(Number(feeFixed) * 100);
@@ -131,12 +131,13 @@ function PaymentForm({ payment, onClose, onSaved }: { payment: PaymentMethod | n
         <Field label="自定义通知域名" full hint="网关回调使用的域名，留空则使用站点网址">
           <Input value={notifyDomain} onChange={(e) => setNotifyDomain(e.target.value)} placeholder="https://pay.example.com" />
         </Field>
-        <Field label="百分比手续费">
-          <Input type="number" step="0.01" min={0} max={100} value={feePercent} onChange={(e) => setFeePercent(e.target.value)} placeholder="0" suffix="%" />
+        <Field label="百分比手续费" hint="按用户实付金额计算，费率须低于 100%">
+          <Input type="number" step="0.01" min={0} max={99.99} value={feePercent} onChange={(e) => setFeePercent(e.target.value)} placeholder="0" suffix="%" />
         </Field>
-        <Field label="固定手续费">
+        <Field label="固定手续费" hint="每笔收取一次，零元订单免收">
           <Input type="number" step="0.01" min={0} value={feeFixed} onChange={(e) => setFeeFixed(e.target.value)} placeholder="0" suffix="元" />
         </Field>
+        <div className="field-full field-hint">用户实付 =（抵扣后应付金额 + 固定手续费）÷（1 − 费率），四舍五入到分。</div>
         {gateway && (
           <>
             <div className="form-section">接口配置</div>

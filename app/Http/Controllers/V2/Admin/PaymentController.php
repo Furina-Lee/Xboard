@@ -56,6 +56,9 @@ class PaymentController extends Controller
         $payment = Payment::find($request->input('id'));
         if (!$payment)
             return $this->fail([400202, '支付方式不存在']);
+        if (!$payment->enable && !$payment->hasValidFees()) {
+            return $this->fail([400, '手续费配置无效，请核对固定手续费和费率后再启用。']);
+        }
         $payment->enable = !$payment->enable;
         if (!$payment->save())
             return $this->fail([500, '保存失败']);
@@ -74,7 +77,7 @@ class PaymentController extends Controller
             'config' => 'required',
             'notify_domain' => 'nullable|url',
             'handling_fee_fixed' => 'nullable|integer|between:0,2147483647',
-            'handling_fee_percent' => 'nullable|numeric|between:0,100|decimal:0,2'
+            'handling_fee_percent' => 'nullable|numeric|between:0,99.99|decimal:0,2'
         ], [
             'name.required' => '显示名称不能为空',
             'payment.required' => '网关参数不能为空',
@@ -82,7 +85,7 @@ class PaymentController extends Controller
             'notify_domain.url' => '自定义通知域名格式有误',
             'handling_fee_fixed.integer' => '固定手续费格式有误',
             'handling_fee_fixed.between' => '固定手续费须为 0 至 2147483647 分',
-            'handling_fee_percent.between' => '百分比手续费范围须在0-100之间',
+            'handling_fee_percent.between' => '百分比手续费须为 0 至 99.99',
             'handling_fee_percent.decimal' => '百分比手续费最多保留两位小数'
         ]);
         $payment = null;
@@ -122,7 +125,11 @@ class PaymentController extends Controller
                 $payment = new Payment();
                 $params['uuid'] = Helper::randomChar(8);
             }
-            if (!$payment->fill($params)->save()) {
+            $payment->fill($params);
+            if (!$payment->hasValidFees()) {
+                return $this->fail([422, '手续费超出可用范围，请核对固定手续费和费率。']);
+            }
+            if (!$payment->save()) {
                 return $this->fail([500, '保存失败']);
             }
         } catch (\Exception $e) {

@@ -596,7 +596,63 @@ const channels = [
   { id: 4, name: '测试扫码', handling_fee_percent: '0', handling_fee_fixed: 0 },
 ];
 
+const percentOnly = { id: 7, name: '百分比通道', handling_fee_percent: '5.00', handling_fee_fixed: 0 };
+const withFixed = { ...percentOnly, id: 8, name: '混合费率通道', handling_fee_fixed: 30 };
+const legacyInvalid = { ...percentOnly, id: 9, name: '无效通道', handling_fee_percent: '100' };
+
+test('套餐预览仅对抵扣后金额反推手续费，选择的通道和价格保留到支付页 @mobile', async ({ page }) => {
+  const calls = await open(page, '/checkout/1', {
+    '/user/plan/fetch': () => ({ data: { ...plan, month_price: 4000 } }),
+    '/user/order/preview': () => ({ data: { original_amount: 4000, coupon_amount: 500, vip_amount: 100,
+      surplus_amount: 1000, balance_amount: 400, payable_amount: 2000 } }),
+    '/user/order/getPaymentMethod': () => ({ data: [legacyInvalid, percentOnly, withFixed] }),
+    '/user/order/save': () => ({ data: 'demo' }),
+    '/user/order/detail': () => ({ data: { ...dueOrder, total_amount: 2000 } }),
+  });
+  const methods = page.locator('#xb-method');
+  await expect(methods.locator('option')).toHaveCount(2);
+  await expect(page.locator('.summary-total')).toContainText('¥21.05');
+  await expect(page.locator('.summary-list').getByText('¥1.05')).toBeVisible();
+  await methods.selectOption('8');
+  await expect(page.locator('.summary-total')).toContainText('¥21.37');
+  await expect(page.locator('.summary-list').getByText('¥1.37')).toBeVisible();
+  await page.getByText('下单并继续').click();
+  await expect(page.locator('.method-list button.active')).toContainText('混合费率通道');
+  await expect(page.locator('.grand-total')).toContainText('¥21.37');
+  expect(JSON.parse(calls.find(c => c.path === '/user/order/save')!.body!)).toMatchObject({
+    expected_amount: 2000, expected_balance: 400,
+  });
+  expect(calls.some(c => c.path === '/user/order/checkout')).toBe(false);
+});
+
 for (const theme of ['Mira', 'Achen']) {
+  test(theme + ' 费率变化时刷新实付金额，保留选择且不自动重试支付 @mobile', async ({ page }) => {
+    let changed = false;
+    const calls = await open(page, '/payment/demo', {
+      '/user/order/detail': () => ({ data: { ...dueOrder, total_amount: 2000 } }),
+      '/user/order/getPaymentMethod': () => ({ data: [legacyInvalid, channels[1], changed ? withFixed : { ...withFixed, handling_fee_fixed: 0 }] }),
+      '/user/order/checkout': () => {
+        if (!changed) {
+          changed = true;
+          return { status: 409, message: '支付金额已变化，请核对新的应付总额后再支付。' };
+        }
+        return { data: { type: 0, data: 'https://pay.example.test/qr' } };
+      },
+    }, theme);
+    await expect(page.getByText('无效通道')).toHaveCount(0);
+    await page.getByText('混合费率通道').click();
+    await expect(page.locator('.grand-total')).toContainText('¥21.05');
+    const pay = page.getByRole('button', { name: '立即支付' });
+    await pay.click();
+    await expect(page.getByText(/支付金额已变化/)).toBeVisible();
+    await expect(page.locator('.grand-total')).toContainText('¥21.37');
+    const requests = () => calls.filter(c => c.path === '/user/order/checkout').map(c => JSON.parse(c.body!));
+    expect(requests()).toEqual([{ trade_no: 'demo', method: 8, expected_total: 2105 }]);
+    await pay.click();
+    await expect(page.getByAltText('支付二维码')).toBeVisible();
+    expect(requests()[1]).toEqual({ trade_no: 'demo', method: 8, expected_total: 2137 });
+  });
+
   test(theme + ' 浏览器拦截新窗口后可使用已取得的收银台链接，不重复提交支付 @mobile', async ({ page }) => {
     await page.addInitScript(() => { window.open = () => null; });
     const calls = await open(page, '/payment/demo', {
@@ -605,18 +661,28 @@ for (const theme of ['Mira', 'Achen']) {
       '/user/order/checkout': () => ({ data: { type: 1, data: 'https://pay.example.test/order' } }),
       '/user/order/check': () => ({ data: 0 }),
     }, theme);
-    await expect(page.getByText('¥11.35')).toBeVisible();
+    await expect(page.getByText('¥11.36')).toBeVisible();
     await page.getByRole('button', { name: '立即支付' }).click();
     const link = page.getByRole('link', { name: '继续支付' });
     await expect(link).toBeVisible();
     await expect(link).toHaveAttribute('href', 'https://pay.example.test/order');
     await expect(page.getByRole('button', { name: '立即支付' })).toHaveCount(0);
     await page.getByText('测试扫码').click();
+    await expect(page.locator('.grand-total')).toContainText('¥10.99');
     await expect(link).toHaveCount(0);
     await expect(page.getByRole('button', { name: '立即支付' })).toBeEnabled();
     expect(calls.filter(c => c.path === '/user/order/checkout')).toHaveLength(1);
   });
 }
+
+test('已支付的历史单展示下单时保存的手续费，不用新费率重新计算 @mobile', async ({ page }) => {
+  const calls = await open(page, '/payment/demo', {
+    '/user/order/detail': () => ({ data: { ...dueOrder, total_amount: 2000, handling_amount: 100, status: 3 } }),
+  });
+  await expect(page.locator('.grand-total')).toContainText('¥21.00');
+  await expect(page.locator('.pay-button')).toBeDisabled();
+  expect(calls.some(c => c.path === '/user/order/getPaymentMethod')).toBe(false);
+});
 
 test('支付方式读取失败可以重新获取，扫码后短暂查询失败仍能等到成功 @mobile', async ({ page }) => {
   let loads = 0, polls = 0;

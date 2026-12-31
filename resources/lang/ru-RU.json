@@ -31,6 +31,7 @@
     "Payment failed. Please check your credit card information": "Ошибка оплаты. Проверьте данные карты",
     "Payment gateway request failed": "Ошибка запроса к платёжному шлюзу",
     "Payment method is not available": "Способ оплаты недоступен",
+    "Payment amount changed. Please confirm the new total.": "Сумма платежа изменилась. Проверьте новую сумму перед оплатой.",
     "Please wait for the technical enginneer to reply": "Ожидайте ответа технического специалиста",
     "Register failed": "Ошибка регистрации",
     "Registration has closed": "Регистрация закрыта",

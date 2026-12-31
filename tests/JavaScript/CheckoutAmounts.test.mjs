@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {setTimeout as wait} from 'node:timers/promises';
 import {handlingFee, createPricing} from '../../public/assets/user/xboard/achen-1.4.4/chunks-v2/CheckoutAmounts.js';
+import {handlingFee as legacyFee} from '../../public/assets/user/xboard/achen-1.4.4/chunks/CheckoutAmounts.js';
 
 const valid = {
   original_amount:10000, coupon_amount:1000, vip_amount:500, surplus_amount:4250,
@@ -22,10 +24,19 @@ function setup(overrides = {}) {
   });
 }
 
+test('both theme bundles match the server gross-up examples', () => {
+  const examples = JSON.parse(readFileSync(new URL('../Fixtures/payment-fees.json', import.meta.url), 'utf8'));
+  for (const [name, [net, fixed, percent, expected]] of Object.entries(examples)) {
+    const method = {handling_fee_fixed:fixed, handling_fee_percent:percent};
+    assert.equal(handlingFee(net, method), expected, name);
+    assert.equal(legacyFee(net, method), expected, name);
+  }
+});
+
 test('fee uses cents, accepts numeric strings and excludes zero orders', () => {
-  assert.equal(handlingFee(2750, channels[0]), 84);
-  assert.equal(handlingFee(2750, channels[1]), 91);
-  assert.equal(handlingFee(2850, channels[1]), 93);
+  assert.equal(handlingFee(2750, channels[0]), 86);
+  assert.equal(handlingFee(2750, channels[1]), 93);
+  assert.equal(handlingFee(2850, channels[1]), 94);
   assert.equal(handlingFee(0, channels[0]), 0);
   assert.equal(handlingFee(1000, null), 0);
 });

@@ -7,6 +7,7 @@ use App\Http\Controllers\V1\Guest\PaymentController;
 use App\Http\Controllers\V2\Admin\PaymentController as AdminPaymentController;
 use App\Jobs\OrderHandleJob;
 use App\Jobs\RecheckEpayPayment;
+use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Plan;
@@ -131,19 +132,143 @@ class EpayV1Test extends TestCase
         $base = ['id' => $this->payment->id, 'name' => 'Fee test', 'payment' => 'EPay', 'config' => $this->payment->config];
         foreach ([
             ['handling_fee_fixed' => -1], ['handling_fee_fixed' => 2147483648],
-            ['handling_fee_percent' => 1.005], ['handling_fee_percent' => 100.01],
+            ['handling_fee_fixed' => 2147483647, 'handling_fee_percent' => 5],
+            ['handling_fee_percent' => 1.005], ['handling_fee_percent' => 100], ['handling_fee_percent' => 100.01],
         ] as $invalid) {
             $this->postJson($url, $base + $invalid)->assertUnprocessable();
         }
         $this->assertNull($this->payment->refresh()->handling_fee_fixed);
+        $this->postJson($url, $base + ['handling_fee_fixed' => 0, 'handling_fee_percent' => '99.99'])->assertOk();
         $this->postJson($url, $base + ['handling_fee_fixed' => 29, 'handling_fee_percent' => '1.50'])->assertOk();
         $this->order->update(['user_id' => $buyer->id, 'total_amount' => 2900]);
         $result = $this->postJson('/api/v1/user/order/checkout', [
             'trade_no' => $this->order->trade_no, 'method' => $this->payment->id,
         ])->assertOk()->assertJsonPath('type', 1);
         parse_str(parse_url($result->json('data'), PHP_URL_QUERY), $fields);
-        $this->assertSame(73, (int) $this->order->refresh()->handling_amount);
-        $this->assertSame('29.73', $fields['money']);
+        $this->assertSame(74, (int) $this->order->refresh()->handling_amount);
+        $this->assertSame('29.74', $fields['money']);
+        $this->assertEmpty($this->history);
+    }
+
+    private function feeCheckout(): array
+    {
+        $buyer = User::create([
+            'email' => 'checkout@example.test', 'password' => 'test', 'uuid' => str_repeat('b', 36),
+            'token' => str_repeat('a', 32),
+        ]);
+        $this->actingAs($buyer, 'sanctum');
+        $this->order->update(['user_id' => $buyer->id, 'total_amount' => 2000]);
+        $this->payment->update(['handling_fee_percent' => '5.00']);
+        return ['trade_no' => $this->order->trade_no, 'method' => $this->payment->id];
+    }
+
+    public static function balanceCases(): array
+    {
+        return ['partially covered' => [700, 2000, 2137], 'fully covered' => [2700, 0, 0]];
+    }
+
+    #[DataProvider('balanceCases')]
+    public function test_only_the_part_left_after_coupon_and_balance_reaches_the_gateway(int $balance, int $net, int $gross): void
+    {
+        Bus::fake([OrderHandleJob::class]);
+        $this->order->update(['status' => Order::STATUS_CANCELLED]);
+        $this->payment->update(['handling_fee_fixed' => 30, 'handling_fee_percent' => 5]);
+        $buyer = User::create([
+            'email' => 'balance@example.test', 'password' => 'test', 'uuid' => str_repeat('b', 36),
+            'token' => str_repeat('a', 32), 'expired_at' => 0, 'balance' => $balance,
+        ]);
+        $this->actingAs($buyer, 'sanctum');
+        $plan = Plan::create([
+            'name' => 'Test', 'transfer_enable' => 100, 'prices' => [Plan::PERIOD_MONTHLY => 30],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY, 'show' => 1, 'sell' => 1, 'renew' => 1,
+        ]);
+        Coupon::create([
+            'code' => 'SAVE10', 'name' => '10% off', 'type' => 2, 'value' => 10, 'show' => 1,
+            'limit_use' => 1, 'started_at' => time() - 60, 'ended_at' => time() + 3600,
+        ]);
+        $cart = ['plan_id' => $plan->id, 'period' => 'month_price', 'coupon_code' => 'SAVE10'];
+        $this->postJson('/api/v1/user/order/preview', $cart)->assertOk()
+            ->assertJsonPath('data.coupon_amount', 300)->assertJsonPath('data.balance_amount', $balance)
+            ->assertJsonPath('data.payable_amount', $net);
+        $this->assertSame($balance, (int) $buyer->refresh()->balance);
+        $trade = $this->postJson('/api/v1/user/order/save', $cart + [
+            'expected_balance' => $balance, 'expected_amount' => $net,
+        ])->assertOk()->json('data');
+        $reply = $this->postJson('/api/v1/user/order/checkout', [
+            'trade_no' => $trade, 'method' => $this->payment->id, 'expected_total' => $gross,
+        ])->assertOk();
+        $order = Order::where('trade_no', $trade)->firstOrFail();
+        $this->assertSame($net, (int) $order->total_amount);
+        $this->assertSame($gross - $net, (int) $order->handling_amount);
+        $this->assertSame(0, (int) $buyer->refresh()->balance);
+        if ($net === 0) {
+            $reply->assertJsonPath('type', -1)->assertJsonPath('data', true);
+            $this->assertNull($order->payment_id);
+        } else {
+            parse_str(parse_url($reply->json('data'), PHP_URL_QUERY), $fields);
+            $this->assertSame('21.37', $fields['money']);
+        }
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_percentage_of_gross_is_used_for_submit_and_verified_against_the_stored_amount(): void
+    {
+        Bus::fake([OrderHandleJob::class, RecheckEpayPayment::class]);
+        $params = $this->feeCheckout();
+        $result = $this->postJson('/api/v1/user/order/checkout', $params + ['expected_total' => 2105])->assertOk();
+        parse_str(parse_url($result->json('data'), PHP_URL_QUERY), $fields);
+        $this->assertSame('21.05', $fields['money']);
+        $this->assertSame(105, $this->order->refresh()->handling_amount);
+        $this->assertSame(2000, (int) $this->order->total_amount);
+        $this->assertSame(400, (int) $this->order->balance_amount);
+
+        // A later channel edit must not reprice a checkout that has already been issued.
+        $this->payment->update(['handling_fee_percent' => 8]);
+        $this->respond(['money' => '21.05']);
+        $receipt = Request::create('/', 'POST', $this->notification(['money' => '21.05']));
+        $this->assertSame('success', (new PaymentController())->notify('EPay', $this->payment->uuid, $receipt));
+        $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
+        Bus::assertDispatchedSync(OrderHandleJob::class, 1);
+    }
+
+    public function test_stale_quote_does_not_replace_the_previous_checkout_or_call_the_gateway(): void
+    {
+        $params = $this->feeCheckout();
+        $this->postJson('/api/v1/user/order/checkout', $params + ['expected_total' => 2100])->assertStatus(409);
+        $this->postJson('/api/v1/user/order/checkout', $params + ['expected_total' => 21.05])->assertUnprocessable();
+        $this->assertSame(5, $this->order->refresh()->handling_amount);
+        $this->assertSame(Order::STATUS_PENDING, $this->order->status);
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_retry_and_change_of_method_start_from_the_same_net_amount(): void
+    {
+        $params = $this->feeCheckout();
+        $this->payment->update(['handling_fee_fixed' => 30]);
+        $next = $this->payment->replicate();
+        $next->fill(['uuid' => str_repeat('f', 32), 'handling_fee_percent' => 0, 'handling_fee_fixed' => 0])->save();
+        foreach ([[$this->payment, '21.37', 137], [$this->payment, '21.37', 137], [$next, '20', null]] as [$method, $gross, $fee]) {
+            $params['method'] = $method->id;
+            $response = $this->postJson('/api/v1/user/order/checkout', $params)->assertOk();
+            parse_str(parse_url($response->json('data'), PHP_URL_QUERY), $fields);
+            $this->assertSame($gross, $fields['money']);
+            $this->assertSame($fee, $this->order->refresh()->handling_amount);
+            $this->assertSame($method->id, (int) $this->order->payment_id);
+            $this->assertSame(2000, (int) $this->order->total_amount);
+        }
+    }
+
+    public function test_invalid_legacy_rate_and_unstorable_fee_are_never_charged(): void
+    {
+        $params = $this->feeCheckout();
+        $this->payment->update(['handling_fee_percent' => 100]);
+        $this->getJson('/api/v1/user/order/getPaymentMethod')->assertOk()->assertJsonCount(0, 'data');
+        $this->postJson('/api/v1/user/order/checkout', $params)->assertStatus(400);
+        $this->payment->update(['handling_fee_percent' => '99.99']);
+        $this->getJson('/api/v1/user/order/getPaymentMethod')->assertOk()->assertJsonCount(1, 'data');
+        $this->order->update(['total_amount' => 999999]);
+        $this->postJson('/api/v1/user/order/checkout', $params)->assertStatus(400);
+        $this->assertSame(5, $this->order->refresh()->handling_amount);
         $this->assertEmpty($this->history);
     }
 

@@ -142,6 +142,8 @@ class AdminOperationsAssetsTest extends TestCase
             $this->assertSame('assets/index-mc1-' . substr(hash('sha256', $style), 0, 12) . '.css', $entry['css'][0]);
             $this->assertStringContainsString(File::get(public_path('js/admin-operations.js')), $bundle);
             $this->assertStringContainsString('window.settings.secure_path+"/next#/"', $bundle);
+            $this->assertStringContainsString('.max(99.99,xboardPaymentFeeText("percent")).multipleOf(0.01,', $bundle);
+            $this->assertStringContainsString('.max(2147483647,xboardPaymentFeeText("fixed")).int(', $bundle);
             $this->assertStringNotContainsString('experimental_features', $bundle);
             $this->assertStringNotContainsString('实验性功能', $bundle);
             $this->assertStringNotContainsString('server_offline', $bundle);

@@ -139,6 +139,7 @@ class OrderController extends Controller
 
     public function checkout(Request $request)
     {
+        $request->validate(['expected_total' => 'sometimes|integer|min:0']);
         $tradeNo = $request->input('trade_no');
         $method = $request->input('method');
         $order = Order::where('trade_no', $tradeNo)
@@ -165,17 +166,23 @@ class OrderController extends Controller
         if (!$payment || !$payment->enable) {
             return $this->fail([400, __('Payment method is not available')]);
         }
-        $paymentService = new PaymentService($payment->payment, $payment->id);
-        $order->handling_amount = NULL;
-        if ($payment->handling_fee_fixed || $payment->handling_fee_percent) {
-            $order->handling_amount = (int) round(($order->total_amount * ($payment->handling_fee_percent / 100)) + $payment->handling_fee_fixed);
+        $fee = $payment->handlingFee($order->total_amount);
+        if ($fee === null) {
+            return $this->fail([400, __('Payment method is not available')]);
         }
+        $gross = $order->total_amount + $fee;
+        // Older clients omit this field. Never use a client-provided amount to charge the order.
+        if ($request->has('expected_total') && $request->integer('expected_total') !== $gross) {
+            return $this->fail([409, __('Payment amount changed. Please confirm the new total.')]);
+        }
+        $paymentService = new PaymentService($payment->payment, $payment->id);
+        $order->handling_amount = $fee ?: null;
         $order->payment_id = $method;
         if (!$order->save())
             return $this->fail([400, __('Request failed, please try again later')]);
         $result = $paymentService->pay([
             'trade_no' => $tradeNo,
-            'total_amount' => isset($order->handling_amount) ? ($order->total_amount + $order->handling_amount) : $order->total_amount,
+            'total_amount' => $gross,
             'user_id' => $order->user_id,
             'stripe_token' => $request->input('token')
         ]);
@@ -209,7 +216,10 @@ class OrderController extends Controller
         ])
             ->where('enable', 1)
             ->orderBy('sort', 'ASC')
-            ->get();
+            ->get()
+            // Old configurations allowed 100%. Keep them editable, but never offer an impossible quote.
+            ->filter(fn (Payment $payment) => $payment->hasValidFees())
+            ->values();
 
         return $this->success($methods);
     }

@@ -35,7 +35,7 @@ export default {
       invalid: () => '无法核对金额，请重新计算。',
       unavailable: () => { error.value = '预览已关闭，请刷新后使用原购买流程。'; }
     });
-    const { quote, alternatives, error, busy, methods, methodId, method, checkingMethods } = pricing;
+    const { quote, alternatives, error, busy, availableMethods, methodId, method, checkingMethods } = pricing;
     const request = () => ({plan_id:plan.value.id, period:cycle.value, coupon_code:coupon.value.trim() || undefined});
     const recalculate = (delay = 0) => pricing.refresh(request(), delay);
     let generation = 0;
@@ -136,7 +136,7 @@ export default {
                   h('label',{for:'xb-method'},'支付方式'),
                   h('select',{id:'xb-method',class:'input',disabled:saving.value,
                     onChange:e=>{methodId.value=e.target.value}},
-                    methods.value.map(m=>h('option',{key:m.id,value:m.id,selected:String(m.id)===methodId.value},m.name)))
+                    availableMethods().map(m=>h('option',{key:m.id,value:m.id,selected:m.id===selected.id},m.name)))
                 ]),
                 h('dl',{class:'summary-list',style:'margin-top:16px'},[
                   line('订单应付',money(q.payable_amount)),

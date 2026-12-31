@@ -1,6 +1,6 @@
-import {setCurrency} from './format-C2VUhkBf.js?v=3958f3d7f4c6';
-import {R as defineStore, D as api} from './index-DaX8qLrE.js?v=3958f3d7f4c6';
-import {local} from './BrowserStorage.js?v=3958f3d7f4c6';
+import {setCurrency} from './format-C2VUhkBf.js?v=0b1ce07d9dd2';
+import {R as defineStore, D as api} from './index-DaX8qLrE.js?v=0b1ce07d9dd2';
+import {local} from './BrowserStorage.js?v=0b1ce07d9dd2';
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const refreshes = new WeakMap();

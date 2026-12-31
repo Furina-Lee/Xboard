@@ -36,6 +36,26 @@ function xboardHandleReported(error) {
 function xboardAfterWrite(request, onSuccess) {
   return request.then(onSuccess, xboardHandleReported);
 }
+function xboardPaymentFeeText(field) {
+  const labels = {
+    "zh-CN": {
+      percent: "百分比手续费须为 0 至 99.99，最多两位小数",
+      fixed: "固定手续费须为 0 至 21474836.47 元，最多两位小数",
+      formula: "实付 =（应付 + 固定手续费）÷（1 − 费率）",
+    },
+    "ru-RU": {
+      percent: "Ставка от 0 до 99,99 %, до двух знаков после запятой",
+      fixed: "Фиксированная комиссия от 0 до 21474836,47, до двух знаков после запятой",
+      formula: "К оплате = (сумма + фиксированная комиссия) ÷ (1 − ставка)",
+    },
+    en: {
+      percent: "Enter 0 to 99.99% with up to two decimal places",
+      fixed: "Enter 0 to 21474836.47 with up to two decimal places",
+      formula: "Total = (amount + fixed fee) ÷ (1 − rate)",
+    },
+  };
+  return (labels[lL.language] || labels.en)[field];
+}
 function xboardUnconfirmedWrite() {
   const message = ({"zh-CN":"未能确认保存结果，请刷新后核对","ru-RU":"Не удалось подтвердить сохранение. Обновите страницу и проверьте данные."})[lL.language] || "Could not confirm the save. Refresh and check the result.";
   gE.error(message);
@@ -117,6 +137,23 @@ function xboardMc1SniControl(form, field, t) {
   ]});
 }
 JS;
+
+// The percentage applies to the gross charge. A 100% rate leaves no net proceeds.
+$source = replaceOnce($source,
+    'handling_fee_percent:yy().min(0).max(100).optional().nullable()',
+    'handling_fee_percent:yy().min(0,xboardPaymentFeeText("percent")).max(99.99,xboardPaymentFeeText("percent")).multipleOf(0.01,xboardPaymentFeeText("percent")).optional().nullable()');
+$source = replaceOnce($source,
+    'placeholder:r("form.fields.handling_fee_percent.placeholder")',
+    'placeholder:"0–99.99",description:xboardPaymentFeeText("formula")');
+$source = replaceOnce($source,
+    'handling_fee_fixed:yy().min(0).optional().nullable()',
+    'handling_fee_fixed:yy().min(0,xboardPaymentFeeText("fixed")).max(2147483647,xboardPaymentFeeText("fixed")).int(xboardPaymentFeeText("fixed")).optional().nullable()');
+$source = replaceOnce($source,
+    'value:g?g(e):e.value??"",onChange:t=>{h?h(t.target.value,e):e.onChange(t)}',
+    'step:["handling_fee_fixed","handling_fee_percent"].includes(t)?"0.01":undefined,value:g?g(e):e.value??"",onChange:t=>{h?h(t.target.value,e):e.onChange(t)}');
+$source = replaceOnce($source,
+    'onChangeCustom:(e,t)=>{t.onChange(100*parseFloat(e))}',
+    'onChangeCustom:(e,t)=>{const cents=Number(e)*100;t.onChange(e===""?null:/^\d*(?:\.\d{0,2})?$/.test(e)?Math.round(cents):cents)}');
 
 // Reject business errors before the legacy mutation callbacks can show a success toast.
 $source = replaceOnce($source,

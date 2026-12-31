@@ -1,13 +1,17 @@
 import {u as usePaymentSession} from "./session-B1aGeDh3.js";
 import {v as watchTrade} from "./index-DaX8qLrE.js";
-import{handlingFee as paymentFee}from"./CheckoutAmounts.js";import{b as V,u as T}from"./vue-router-ChLwtTDG.js";import{Q as q}from"./browser-BeMEBtOm.js";import{_ as S}from"./BaseModal.vue_vue_type_script_setup_true_lang-mBX16sMK.js";import{c as E,d as A,o as F,G,a as r,b as t,u as n,e as i,m as g,t as o,F as M,r as Q,l as R,w,g as p,h as x,D as k,j as d,n as B}from"./index-DaX8qLrE.js";import{u as j}from"./ui-DORHdVle.js";import{a as f,f as H}from"./format-C2VUhkBf.js";import{p as K}from"./index-u8dOoKxG.js";import{A as O}from"./arrow-left-DNiC38vr.js";import{P as J}from"./package-BDS-fYQP.js";import{R as W}from"./receipt-text-DiiYigNG.js";import{C as X}from"./check-BPBePuD2.js";import{C as Y}from"./clock-3-C36Cq2hn.js";import{C as Z}from"./circle-check-CC4e-ehu.js";import{_ as tt}from"./_plugin-vue_export-helper-DlAUqK2U.js";const st=E("credit-card",[["rect",{width:"20",height:"14",x:"2",y:"5",rx:"2",key:"ynyp8z"}],["line",{x1:"2",x2:"22",y1:"10",y2:"10",key:"1b3vmo"}]]);const lt=E("shield-check",[["path",{d:"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",key:"oel41y"}],["path",{d:"m9 12 2 2 4-4",key:"dzmm74"}]]),et={class:"page-heading"},nt={key:0,class:"payment-grid"},at={class:"payment-left"},ot={class:"card card-padding"},it={class:"card-header"},rt={class:"card-title-group"},dt={class:"icon-tile blue"},ut={class:"info-list"},pt={class:"card card-padding"},vt={class:"card-header"},ct={class:"card-title-group"},mt={class:"icon-tile"},ft={class:"info-list"},yt={class:"mono"},_t={class:"card card-padding payment-panel"},gt={class:"card-header"},kt={class:"card-title-group"},Ct={class:"icon-tile green"},bt={class:"method-list"},zt=["onClick"],ht=["src","alt","onError"],wt={key:0},xt={key:1},Pt={class:"payment-total"},$t={key:0},It={class:"grand-total"},St=["disabled"],Mt={class:"safe-payment"},Rt={class:"qr-payment"},Bt=["src"],Et={class:"payment-success"},Nt=A({__name:"PaymentPage",setup(Dt){const N=T(),y=V(),v=j(),e=p(null),C=p([]),c=p(null),_=p(!1),m=p(""),P=p(!1);let u;const b=p({}),z=x(()=>C.value.find(a=>a.id===c.value)),h=x(()=>paymentFee(e.value?.total_amount||0,z.value)),D=x(()=>Number(e.value?.total_amount||0)+h.value);
+import{handlingFee as paymentFee}from"./CheckoutAmounts.js";import{b as V,u as T}from"./vue-router-ChLwtTDG.js";import{Q as q}from"./browser-BeMEBtOm.js";import{_ as S}from"./BaseModal.vue_vue_type_script_setup_true_lang-mBX16sMK.js";import{c as E,d as A,o as F,G,a as r,b as t,u as n,e as i,m as g,t as o,F as M,r as Q,l as R,w,g as p,h as x,D as k,j as d,n as B}from"./index-DaX8qLrE.js";import{u as j}from"./ui-DORHdVle.js";import{a as f,f as H}from"./format-C2VUhkBf.js";import{p as K}from"./index-u8dOoKxG.js";import{A as O}from"./arrow-left-DNiC38vr.js";import{P as J}from"./package-BDS-fYQP.js";import{R as W}from"./receipt-text-DiiYigNG.js";import{C as X}from"./check-BPBePuD2.js";import{C as Y}from"./clock-3-C36Cq2hn.js";import{C as Z}from"./circle-check-CC4e-ehu.js";import{_ as tt}from"./_plugin-vue_export-helper-DlAUqK2U.js";const st=E("credit-card",[["rect",{width:"20",height:"14",x:"2",y:"5",rx:"2",key:"ynyp8z"}],["line",{x1:"2",x2:"22",y1:"10",y2:"10",key:"1b3vmo"}]]);const lt=E("shield-check",[["path",{d:"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",key:"oel41y"}],["path",{d:"m9 12 2 2 4-4",key:"dzmm74"}]]),et={class:"page-heading"},nt={key:0,class:"payment-grid"},at={class:"payment-left"},ot={class:"card card-padding"},it={class:"card-header"},rt={class:"card-title-group"},dt={class:"icon-tile blue"},ut={class:"info-list"},pt={class:"card card-padding"},vt={class:"card-header"},ct={class:"card-title-group"},mt={class:"icon-tile"},ft={class:"info-list"},yt={class:"mono"},_t={class:"card card-padding payment-panel"},gt={class:"card-header"},kt={class:"card-title-group"},Ct={class:"icon-tile green"},bt={class:"method-list"},zt=["onClick"],ht=["src","alt","onError"],wt={key:0},xt={key:1},Pt={class:"payment-total"},$t={key:0},It={class:"grand-total"},St=["disabled"],Mt={class:"safe-payment"},Rt={class:"qr-payment"},Bt=["src"],Et={class:"payment-success"},Nt=A({__name:"PaymentPage",setup(Dt){const N=T(),y=V(),v=j(),e=p(null),C=p([]),c=p(null),_=p(!1),m=p(""),P=p(!1);let u;const b=p({}),z=x(()=>C.value.find(a=>a.id===c.value)),h=x(()=>{
+  const order=e.value;
+  if (order && [1,3,4].includes(order.status)) return Number(order.handling_amount || 0);
+  return paymentFee(order?.total_amount || 0,z.value);
+}),D=x(()=>Number(e.value?.total_amount||0)+h.value);
 const session=usePaymentSession(), loadError=p(""), redirect=p("");
 let generation=0;
 function stopPoll() {
   clearTimeout(u);
   u=undefined;
 }
-async function loadOrder() {
+async function loadOrder(previousMethod) {
   const seq=++generation, trade=String(N.params.tradeNo||"");
   stopPoll();
   loadError.value="";
@@ -26,9 +30,10 @@ async function loadOrder() {
     const methods=order.total_amount>0 && Number(order.status)===0 ? await k.paymentMethods().catch(()=>[]) : [];
     if (seq!==generation) return;
     e.value={...order,total_amount:Number(order.total_amount),status:Number(order.status)};
-    C.value=Array.isArray(methods)?methods.filter(item=>item&&Number(item.id)>0&&typeof item.name==="string"):[];
+    C.value=Array.isArray(methods) ? methods.filter(item=>item && Number(item.id)>0 &&
+      typeof item.name==="string" && paymentFee(e.value.total_amount,item)!==null) : [];
     const preferred=window.settings?.user_theme==="Achen"?null:C.value.find(item=>String(item.id)===N.query.method);
-    c.value=preferred?.id??C.value[0]?.id??null;
+    c.value=C.value.find(item=>item.id===previousMethod)?.id??preferred?.id??C.value[0]?.id??null;
     if (e.value.status===1) poll(seq);
   } catch (err) {
     if (seq===generation) loadError.value=err.message||"订单加载失败，请重试。";
@@ -42,8 +47,9 @@ async function L(){
   if (order.total_amount>0&&!c.value) return v.toast("请选择支付方式","error");
   _.value=true;
   try {
-    const result=await k.checkout(order.trade_no,c.value);
+    const result=await k.checkout(order.trade_no,c.value,D.value);
     if (seq!==generation || order.status!==0) return;
+    order.handling_amount=h.value;
     if (result.type===-1 && result.data===true) return success();
     if ([0,1].includes(result.type) && (typeof result.data!=="string" || !result.data.trim())) throw Error("支付信息为空，请重试。");
     if (result.type===0) {
@@ -60,7 +66,10 @@ async function L(){
       v.toast("若未自动跳转，请点击继续支付。","info");
     } else v.toast("该支付方式需要额外验证，请按页面提示完成","info");
   } catch (err) {
-    if (seq===generation) v.toast(err.message,"error");
+    if (seq===generation) {
+      v.toast(err.message,"error");
+      if (err.status===409) await loadOrder(c.value);
+    }
   } finally {
     if (seq===generation) _.value=false;
   }

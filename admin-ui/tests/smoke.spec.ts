@@ -2047,7 +2047,11 @@ test('支付手续费超出精度时保留表单，修正后才提交 @mobile', 
   await fixed.fill('0.29');
   await percent.fill('1.005');
   await save.click();
-  await expect(drawer.getByText('百分比手续费须为 0 至 100，最多两位小数')).toBeVisible();
+  await expect(drawer.getByText('百分比手续费须为 0 至 99.99，最多两位小数')).toBeVisible();
+  await percent.fill('100');
+  await save.click();
+  await expect(drawer.getByText('百分比手续费须为 0 至 99.99，最多两位小数')).toBeVisible();
+  await expect(drawer.getByText(/用户实付 =（抵扣后应付金额/)).toBeVisible();
   expect(captured.some(c => c.path === '/payment/save')).toBe(false);
   await percent.fill('1.50');
   await save.click();

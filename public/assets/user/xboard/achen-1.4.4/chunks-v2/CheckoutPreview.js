@@ -1,11 +1,11 @@
 // Use the same Vue runtime, product model, currency formatter and styles as achen 1.4.4.
-import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js?v=3958f3d7f4c6';
-import {createPricing, handlingFee} from './CheckoutAmounts.js?v=3958f3d7f4c6';
-import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js?v=3958f3d7f4c6';
-import {a as money} from './format-C2VUhkBf.js?v=3958f3d7f4c6';
-import {r as clean} from './richText-CVMzBGou.js?v=3958f3d7f4c6';
-import {p as periods} from './index-u8dOoKxG.js?v=3958f3d7f4c6';
-import {u as useUi} from './ui-DORHdVle.js?v=3958f3d7f4c6';
+import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js?v=0b1ce07d9dd2';
+import {createPricing, handlingFee} from './CheckoutAmounts.js?v=0b1ce07d9dd2';
+import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js?v=0b1ce07d9dd2';
+import {a as money} from './format-C2VUhkBf.js?v=0b1ce07d9dd2';
+import {r as clean} from './richText-CVMzBGou.js?v=0b1ce07d9dd2';
+import {p as periods} from './index-u8dOoKxG.js?v=0b1ce07d9dd2';
+import {u as useUi} from './ui-DORHdVle.js?v=0b1ce07d9dd2';
 
 const order = api.orderRequest;
 
@@ -21,7 +21,7 @@ export default {
       invalid: () => '无法核对金额，请重新计算。',
       unavailable: () => { error.value = '预览已关闭，请刷新后使用原购买流程。'; }
     });
-    const { quote, alternatives, error, busy, methods, methodId, method, checkingMethods } = pricing;
+    const { quote, alternatives, error, busy, availableMethods, methodId, method, checkingMethods } = pricing;
     const request = () => ({plan_id:plan.value.id, period:cycle.value, coupon_code:coupon.value.trim() || undefined});
     const recalculate = (delay = 0) => pricing.refresh(request(), delay);
     let generation = 0;
@@ -129,7 +129,7 @@ export default {
                   h('label',{for:'xb-method'},'支付方式'),
                   h('select',{id:'xb-method',class:'input',disabled:saving.value,
                     onChange:e=>{methodId.value=e.target.value}},
-                    methods.value.map(m=>h('option',{key:m.id,value:m.id,selected:String(m.id)===methodId.value},m.name)))
+                    availableMethods().map(m=>h('option',{key:m.id,value:m.id,selected:m.id===selected.id},m.name)))
                 ]),
                 h('dl',{class:'summary-list',style:'margin-top:16px'},[
                   line('订单应付',money(q.payable_amount)),
