@@ -86,9 +86,8 @@ const timelineMock = [
   { type: 'register', at: NOW - 40 * 86400 - 600, title: '注册账号', detail: '通过邀请注册（邀请人 #2）', tone: 'accent', ref: null },
 ];
 
-function monthlyMock(year: number) {
-  const thisYear = new Date().getFullYear();
-  const months = year === thisYear ? new Date().getMonth() + 1 : 12;
+function monthlyMock(year: number, today: { year: number; month: number }) {
+  const months = year < today.year ? 12 : year === today.year ? today.month : 0;
   return Array.from({ length: months }, (_, i) => {
     const income = 2_800_000 + i * 180_000 + ((i * 37) % 5) * 90_000;
     const commission = Math.round(income * 0.08);
@@ -314,8 +313,14 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
         return json({ data: body.preview ? { advance: 4, today: 2 } : true });
       case '/user/timeline':
         return json({ data: timelineMock });
-      case '/analytics/monthly':
-        return json({ data: monthlyMock(Number(url.searchParams.get('year'))) });
+      case '/analytics/monthly': {
+        // Use the dashboard's clock and time zone, even when the runner is still in the previous year.
+        const today = await page.evaluate(() => {
+          const date = new Date();
+          return { year: date.getFullYear(), month: date.getMonth() + 1 };
+        });
+        return json({ data: monthlyMock(Number(url.searchParams.get('year')), today) });
+      }
       case '/user/batchUpdate':
         return json({ data: body.confirmation ? { matched: 2, updated: 2 } : { matched: 2, confirmation: 'a'.repeat(64) } });
       case '/admin-theme':
@@ -2664,19 +2669,23 @@ test('节点趋势兼容字符串计数和缺失的采样数组 @mobile', async 
 });
 
 test('月度报表导出 CSV @mobile', async ({ page }) => {
+  // 2027-01-01 00:05 in the configured Asia/Shanghai browser, still 2026 in UTC.
+  await page.clock.setFixedTime(new Date('2026-12-31T16:05:00Z'));
+  const year = 2027;
   const errors = collectErrors(page);
   const captured = await mockApi(page);
   await login(page);
   await page.goto('/assets/admin-next/#/analytics');
   await expect(page.getByText('月度报表')).toBeVisible();
-  const year = new Date().getFullYear();
   await expect(page.getByText(`${year}-01`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`${year}-02`, { exact: true })).toHaveCount(0);
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出 CSV' }).click();
   const file = await download;
   expect(file.suggestedFilename()).toBe(`monthly-report-${year}.csv`);
   await page.getByRole('radio', { name: String(year - 1) }).click();
   await expect.poll(() => captured.gets.filter((g) => g.path === '/analytics/monthly').at(-1)?.query.year).toBe(String(year - 1));
+  await expect(page.getByText(`${year - 1}-12`, { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
