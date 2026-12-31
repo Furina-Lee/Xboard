@@ -68,31 +68,32 @@ class TelegramService
     /**
      * 注册 Bot 命令列表
      */
-    public function registerBotCommands(): void
+    public function registerBotCommands(): bool
     {
         try {
             $commands = HookManager::filter('telegram.bot.commands', []);
 
             if (empty($commands)) {
-                Log::warning('没有找到任何 Telegram Bot 命令');
-                return;
+                return true;
             }
 
-            $this->request('setMyCommands', [
-                'commands' => json_encode($commands),
+            $response = $this->request('setMyCommands', [
+                'commands' => json_encode($commands, JSON_THROW_ON_ERROR),
                 'scope' => json_encode(['type' => 'default'])
             ]);
+            if (($response->result ?? null) !== true) {
+                return false;
+            }
 
             Log::info('Telegram Bot 命令注册成功', [
                 'commands_count' => count($commands),
                 'commands' => $commands
             ]);
+            return true;
 
         } catch (\Exception $e) {
-            Log::error('Telegram Bot 命令注册失败', [
-                'error' => $e->getMessage(),
-                'trace' => $e->getTraceAsString()
-            ]);
+            Log::error('Telegram Bot 命令注册失败', ['exception_type' => $e::class]);
+            return false;
         }
     }
 

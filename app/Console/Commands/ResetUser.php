@@ -2,15 +2,12 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Plan;
 use App\Utils\Helper;
 use Illuminate\Console\Command;
 use App\Models\User;
-use Illuminate\Support\Facades\DB;
 
 class ResetUser extends Command
 {
-    protected $builder;
     /**
      * The name and signature of the console command.
      *
@@ -45,14 +42,17 @@ class ResetUser extends Command
         if (!$this->confirm("确定要重置所有用户安全信息吗？")) {
             return;
         }
-        ini_set('memory_limit', -1);
-        $users = User::all();
-        foreach ($users as $user)
-        {
+        $updated = 0;
+        foreach (User::query()->lazyById() as $user) {
             $user->token = Helper::guid();
             $user->uuid = Helper::guid(true);
-            $user->save();
+            if (!$user->save()) {
+                $this->error("用户 ID {$user->id} 重置失败，操作已中断，已重置 {$updated} 人。");
+                return self::FAILURE;
+            }
+            $updated++;
             $this->info("已重置用户{$user->email}的安全信息");
         }
+        return self::SUCCESS;
     }
 }

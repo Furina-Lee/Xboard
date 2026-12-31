@@ -141,8 +141,8 @@ class ThemeController extends Controller
     public function saveThemeConfig(Request $request)
     {
         $payload = $request->validate([
-            'name' => 'required',
-            'config' => 'required'
+            'name' => 'required|string',
+            'config' => 'required|array'
         ]);
         $this->themeService->updateConfig($payload['name'], $payload['config']);
         $config = $this->themeService->getConfig($payload['name']);

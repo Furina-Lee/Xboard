@@ -39,9 +39,12 @@ class UserController extends Controller
 
     public function removeActiveSession(Request $request)
     {
-        $user = $request->user();
-        $authService = new AuthService($user);
-        return $this->success($authService->removeSession($request->input('session_id')));
+        $params = $request->validate(['session_id' => 'required|integer|min:1']);
+        $authService = new AuthService($request->user());
+        if (!$authService->removeSession((string) $params['session_id'])) {
+            return $this->fail([404, __('Session not found')]);
+        }
+        return $this->success(true);
     }
 
     public function checkLogin(Request $request)
@@ -175,14 +178,13 @@ class UserController extends Controller
 
     public function update(UserUpdate $request)
     {
-        $updateData = $request->only([
-            'remind_expire',
-            'remind_traffic'
-        ]);
+        $updateData = $request->validated();
 
         $user = $request->user();
         try {
-            $user->update($updateData);
+            if (!$user->update($updateData)) {
+                return $this->fail([400, __('Save failed')]);
+            }
         } catch (\Exception $e) {
             return $this->fail([400, __('Save failed')]);
         }

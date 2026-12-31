@@ -3,8 +3,10 @@
 namespace App\Services\Plugin;
 
 use App\Models\Plugin;
+use App\Support\ModelWrite;
 use App\Support\SecretFields;
 use App\Utils\Helper;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 
 class PluginConfigService
@@ -144,20 +146,25 @@ class PluginConfigService
         if (empty($defaultConfig)) {
             throw new \Exception('插件配置结构不存在');
         }
-        $config = SecretFields::restore($config, $this->getDbConfig($pluginCode), true, $defaultConfig);
-        $values = [];
-        foreach ($config as $key => $value) {
-            if (!isset($defaultConfig[$key]) || !is_array($defaultConfig[$key]) || $this->isActionField($defaultConfig[$key])) {
-                continue;
-            }
-            $values[$key] = $value;
+        $fields = array_filter($defaultConfig, fn ($field) => is_array($field) && !$this->isActionField($field));
+        $input = array_intersect_key($config, $fields);
+        if (!$input) {
+            throw new \Exception('没有可保存的插件配置项，请刷新后重试');
         }
-        Plugin::query()
-            ->where('code', $pluginCode)
-            ->update([
-                'config' => json_encode($values),
-                'updated_at' => now()
-            ]);
+        DB::transaction(static function () use ($pluginCode, $input, $fields) {
+            $plugin = Plugin::where('code', $pluginCode)->lockForUpdate()->first();
+            if (!$plugin) {
+                throw new \Exception('插件尚未安装或已卸载');
+            }
+            $saved = $plugin->config ? json_decode($plugin->config, true, flags: JSON_THROW_ON_ERROR) : [];
+            if (!is_array($saved)) {
+                throw new \Exception('原插件配置格式错误');
+            }
+            $saved = array_intersect_key($saved, $fields);
+            $values = SecretFields::restore($input, $saved, true, $fields) + $saved;
+            $plugin->config = json_encode($values, JSON_THROW_ON_ERROR);
+            ModelWrite::save($plugin, '保存插件配置失败');
+        });
 
         return true;
     }

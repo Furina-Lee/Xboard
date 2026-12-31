@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\AuthService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
+use App\Support\ModelWrite;
 use App\Traits\QueryOperators;
 use App\Utils\Helper;
 use Illuminate\Database\Eloquent\Builder;
@@ -35,16 +36,13 @@ class UserController extends Controller
             return $this->fail([400202, '用户不存在']);
         $user->token = Helper::guid();
         $user->uuid = Helper::guid(true);
-        $result = $user->save();
+        ModelWrite::save($user, '重置失败');
+        HookManager::call('admin.user.secret.reset', [
+            'user' => $user,
+            'request' => $request,
+        ]);
 
-        if ($result) {
-            HookManager::call('admin.user.secret.reset', [
-                'user' => $user,
-                'request' => $request,
-            ]);
-        }
-
-        return $this->success($result);
+        return $this->success(true);
     }
 
     // Apply filters and sorts to the query builder.
@@ -247,7 +245,9 @@ class UserController extends Controller
         if ($this->hasInviteLoop((int) $data['id'], $parent)) {
             return $this->fail([422, '邀请关系不能形成循环']);
         }
-        User::findOrFail($data['id'])->update(['invite_user_id' => $parent]);
+        $user = User::findOrFail($data['id']);
+        $user->invite_user_id = $parent;
+        ModelWrite::save($user);
         return $this->success(true);
     }
 
@@ -308,10 +308,6 @@ class UserController extends Controller
             $params['invite_user_id'] = $parent;
         }
 
-        if (isset($params['banned']) && (int) $params['banned'] === 1) {
-            $authService = new AuthService($user);
-            $authService->removeAllSessions();
-        }
         if (isset($params['balance'])) {
             $params['balance'] = (int) round($params['balance'] * 100);
         }
@@ -320,6 +316,9 @@ class UserController extends Controller
         }
 
         $params = HookManager::filter('admin.user.update.params', $params, $request, $user);
+        if (!array_diff_key($params, ['id' => true])) {
+            return $this->fail([422, '没有可更新的用户字段']);
+        }
 
         HookManager::call('admin.user.update.before', [
             'user' => $user,
@@ -328,7 +327,12 @@ class UserController extends Controller
         ]);
 
         try {
-            $user->update($params);
+            DB::transaction(static function () use ($user, $params) {
+                ModelWrite::save($user->fill($params));
+                if ((int) ($params['banned'] ?? 0) === 1) {
+                    (new AuthService($user))->removeAllSessions();
+                }
+            });
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '保存失败']);
@@ -545,12 +549,16 @@ class UserController extends Controller
 
         $subject = $request->input('subject');
         $content = $request->input('content');
+        if ($scope === 'selected' && (clone $builder)->count() !== count($userIds)) {
+            return $this->fail([409, '部分收件人已不存在，邮件未发送，请刷新用户列表后重试。']);
+        }
         $appName = admin_setting('app_name', 'XBoard');
         $appUrl = url('/');
 
         $chunkSize = 1000;
 
-        $builder->chunk($chunkSize, function ($users) use ($subject, $content, $appName, $appUrl) {
+        $queued = 0;
+        $completed = $builder->chunkByIdDesc($chunkSize, function ($users) use ($subject, $content, $appName, $appUrl, &$queued) {
             foreach ($users as $user) {
                 $vars = [
                     'app.name' => $appName,
@@ -574,15 +582,31 @@ class UserController extends Controller
                     'content_mode' => 'text',
                 ];
 
-                dispatch(new SendEmailJob([
+                $job = new SendEmailJob([
                     'email' => $user->email,
                     'subject' => $subject,
                     'template_name' => 'notify',
                     'template_value' => $templateValue
-                ], 'send_email_mass'));
+                ], 'send_email_mass');
+                try {
+                    if (\Illuminate\Support\Facades\Bus::dispatch($job) === false) {
+                        return false;
+                    }
+                    $queued++;
+                } catch (\Throwable $error) {
+                    report($error);
+                    return false;
+                }
             }
+            return true;
         });
 
+        if (!$completed || ($scope === 'selected' && $queued !== count($userIds))) {
+            return $this->fail([500, "发送已中断，已确认提交 {$queued} 封，请核对邮件记录后再操作。"]);
+        }
+        if (!$queued) {
+            return $this->fail([422, '没有符合条件的收件人，邮件未发送。']);
+        }
         return $this->success(true);
     }
 
@@ -641,31 +665,29 @@ class UserController extends Controller
             'id.required' => '用户ID不能为空',
             'id.exists' => '用户不存在'
         ]);
-        $user = User::find($request->input('id'));
+        $user = User::findOrFail($request->input('id'));
         HookManager::call('admin.user.destroy.before', [
             'user' => $user,
             'request' => $request,
         ]);
 
         try {
-            DB::beginTransaction();
-            $user->orders()->delete();
-            $user->codes()->delete();
-            $user->stat()->delete();
-            $user->tickets()->delete();
-            $user->delete();
-            DB::commit();
-
-            HookManager::call('admin.user.destroy.after', [
-                'user' => $user,
-                'request' => $request,
-            ]);
-
-            return $this->success(true);
+            DB::transaction(static function () use ($user) {
+                $user->orders()->delete();
+                $user->codes()->delete();
+                $user->stat()->delete();
+                $user->tickets()->delete();
+                ModelWrite::delete($user);
+            });
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error($e);
             return $this->fail([500, '删除失败']);
         }
+        HookManager::call('admin.user.destroy.after', [
+            'user' => $user,
+            'request' => $request,
+        ]);
+
+        return $this->success(true);
     }
 }

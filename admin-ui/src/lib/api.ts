@@ -108,8 +108,10 @@ export interface RequestOptions {
   params?: Record<string, unknown>;
   /** 期望拿到文件下载（CSV 导出） */
   blob?: boolean;
-  /** 兼容部分旧版接口成功时返回的空响应体。 */
-  allowEmpty?: boolean;
+  /** 部分旧接口返回空响应，必须通过只读查询确认结果，不能重发写请求。 */
+  confirmEmpty?: (signal?: AbortSignal) => Promise<boolean>;
+  /** 插件可将有副作用的按钮配置为 GET。 */
+  action?: boolean;
   signal?: AbortSignal;
 }
 
@@ -129,10 +131,15 @@ export function apiUrl(path: string, raw = false): string {
   return prefix + path;
 }
 
+const postQueries = new Set([
+  '/gift-card/codes', '/gift-card/statistics', '/gift-card/templates', '/gift-card/usages',
+  '/order/detail', '/payment/getPaymentForm', '/stat/getStatUser', '/theme/getThemeConfig',
+]);
+
 async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
   // Keep the deadline active through response body reads. A hanging proxy can
   // send headers and then stop. Never replay a mutation after a timeout.
-  const read = method === 'GET' || path.endsWith('/fetch');
+  const read = !opts.action && (method === 'GET' || path.endsWith('/fetch') || postQueries.has(path));
   const timeout = opts.blob || body instanceof FormData ? 300_000 : read ? 30_000 : 90_000;
   const ctrl = new AbortController();
   const cancel = () => ctrl.abort();
@@ -144,7 +151,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
     cancel();
   }, timeout);
   try {
-    return await send<T>(method, path, body, { ...opts, signal: ctrl.signal });
+    return await send<T>(method, path, body, { ...opts, signal: ctrl.signal }, !read);
   } catch (e) {
     if (timedOut && !opts.signal?.aborted) {
       throw new ApiError(read ? '请求超时，请稍后重试' : '请求超时，请先刷新并核对执行结果，避免重复提交', 0, null);
@@ -156,7 +163,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
   }
 }
 
-async function send<T>(method: 'GET' | 'POST', path: string, body: unknown, opts: RequestOptions): Promise<T> {
+async function send<T>(method: 'GET' | 'POST', path: string, body: unknown, opts: RequestOptions, write: boolean): Promise<T> {
   const isForm = body instanceof FormData;
   const headers: Record<string, string> = { 'Content-Language': 'zh-CN', Accept: 'application/json' };
   // 上传文件时让浏览器自己带 multipart 边界
@@ -178,13 +185,23 @@ async function send<T>(method: 'GET' | 'POST', path: string, body: unknown, opts
       // 旧版批量优惠券接口直接输出 CSV，可能沿用 text/html。只读开头以免复制整个文件。
       const file = await res.blob();
       const start = (await file.slice(0, 512).text()).trimStart();
-      if (!start || start.startsWith('<')) throw new ApiError('服务器未返回有效的导出文件', res.status, null);
+      const [header, firstRow] = start.split(/\r?\n/, 2);
+      const invalidCsv = method === 'POST' && (
+        (!header.includes(',') && !/^"?code"?$/i.test(header)) ||
+        (path !== '/user/dumpCSV' && !firstRow?.trim())
+      );
+      if (!start || ['<', '{', '['].includes(start[0]) || invalidCsv) {
+        throw new ApiError('服务器未返回有效的导出文件', res.status, null);
+      }
       return file as T;
     }
   }
 
   const text = await res.text();
-  if (res.ok && opts.allowEmpty && !text.trim()) return {} as T;
+  if (res.ok && opts.confirmEmpty && !text.trim()) {
+    if (await opts.confirmEmpty(opts.signal)) return { data: true } as T;
+    throw new ApiError('未能确认保存结果，请刷新后核对', res.status, null);
+  }
   let json: any = null;
   try {
     json = JSON.parse(text);
@@ -202,8 +219,19 @@ async function send<T>(method: 'GET' | 'POST', path: string, body: unknown, opts
   }
   if (json === null) throw new ApiError('服务器返回了无法解析的内容', res.status, null);
   // ApiResponse::fail 的部分错误码（如 200002）会以 HTTP 200 返回，靠 status 字段区分
-  if (json && json.status === 'fail') {
-    throw new ApiError(json.message || '操作失败', res.status, json);
+  if (['fail', 'failed', 'error', false].includes(json.status) || json.success === false || json.ok === false) {
+    throw new ApiError(firstValidationError(json) || json.message || '操作失败', res.status, json);
+  }
+  // 读取开关时 false 是正常值。写入时不能把矛盾的成功文案或空对象当作确认。
+  if (write && json !== true) {
+    const rejected = json.data === false || json.data === null || json.data?.success === false || json.data?.ok === false;
+    // 旧插件可仅返回 message，后台配色接口直接返回主题列表。
+    const acknowledged = json.status === 'success' || json.success === true || json.ok === true || json.data != null
+      || ((opts.action || path.startsWith('/plugin/')) && typeof json.message === 'string' && json.message.trim())
+      || (path.startsWith('/admin-theme/') && Array.isArray(json.themes));
+    if (rejected || !acknowledged) {
+      throw new ApiError('未能确认保存结果，请刷新后核对', res.status, json);
+    }
   }
   if (opts.blob) throw new ApiError(json.message || '服务器未返回有效的导出文件', res.status, json);
   return json as T;

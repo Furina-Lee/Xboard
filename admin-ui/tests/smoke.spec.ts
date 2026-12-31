@@ -379,7 +379,7 @@ async function mockApi(page: Page): Promise<Captured[] & { gets: Array<{ path: s
       case '/coupon/fetch':
         return json({ data: coupons, total: coupons.length });
       case '/coupon/update':
-        return route.fulfill({ status: 200, contentType: 'text/html', body: '' });
+        return json({ status: 'success', data: true });
       case '/gift-card/templates':
         return json({ data: giftTemplates, total: 1, current_page: 1, last_page: 1, per_page: 1000 });
       case '/gift-card/codes':
@@ -566,6 +566,32 @@ test('更新优惠券时不能把代理错误页当成成功的空响应', async
   await expect(page.getByText('已停用')).toHaveCount(0);
 });
 
+test('优惠券空响应必须回读核实，未写入时保留原开关 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  const toggle = page.getByRole('switch', { name: '新年券 启用' });
+  await expect(toggle).toBeChecked();
+  let attempts = 0;
+  await page.route('**/coupon/update', (route) => {
+    attempts++;
+    return route.fulfill({ status: 200, body: '' });
+  });
+  await page.route('**/coupon/fetch', (route) => {
+    const rows = coupons.map(c => c.id === 61 && attempts > 1 ? { ...c, show: false } : c);
+    return route.fulfill({ json: { data: rows, total: rows.length } });
+  });
+  const label = page.locator('label.switch').filter({ has: toggle });
+  await label.click();
+  await expect(page.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText('已停用')).toHaveCount(0);
+  await label.click();
+  await expect(page.getByText('已停用')).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  expect(attempts).toBe(2);
+});
+
 test('导出用户时不能把错误页保存为 CSV', async ({ page }) => {
   await mockApi(page);
   await page.route('**/user/dumpCSV', (route) => route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>系统维护中</title>' }));
@@ -577,6 +603,38 @@ test('导出用户时不能把错误页保存为 CSV', async ({ page }) => {
   await page.getByRole('menuitem', { name: /导出 CSV/ }).click();
   await expect(page.getByText('服务器未返回有效的导出文件')).toBeVisible();
   expect(downloads).toEqual([]);
+});
+
+test('批量生成优惠券时不能把伪装成 CSV 的失败响应当成生成成功 @mobile', async ({ page }) => {
+  await mockApi(page);
+  const downloads: string[] = [];
+  let calls = 0;
+  await page.route('**/coupon/generate', route => {
+    calls++;
+    return route.fulfill({
+      contentType: 'text/csv',
+      body: calls === 1 ? '{"status":"fail","data":false,"message":"生成失败"}\n错误详情' : '名称,类型,券码\n测试,金额,DEMO\n',
+    });
+  });
+  page.on('download', file => downloads.push(file.suggestedFilename()));
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '添加优惠券' }).click();
+  const drawer = page.locator('.drawer');
+  await drawer.locator('label:has-text("优惠券名称") input').fill('测试');
+  await drawer.locator('label:has-text("优惠金额") input').fill('1');
+  await drawer.locator('label:has-text("批量生成数量") input').fill('1');
+  const generate = drawer.getByRole('button', { name: '批量生成', exact: true });
+  await generate.click();
+  await expect(drawer.getByText('服务器未返回有效的导出文件')).toBeVisible();
+  await expect(page.getByText(/张优惠券，CSV 已下载/)).toHaveCount(0);
+  expect(downloads).toEqual([]);
+  expect(calls).toBe(1);
+  const downloaded = page.waitForEvent('download');
+  await generate.click();
+  expect((await downloaded).suggestedFilename()).toMatch(/^coupons_.*\.csv$/);
+  await expect(drawer).toBeHidden();
+  expect(calls).toBe(2);
 });
 
 test('后台全部菜单在窄屏下能打开，内容不超出页面 @mobile', async ({ page }, info) => {
@@ -1428,6 +1486,39 @@ test('服务器负载保留 CPU 小数并独立显示节点数 @mobile', async (
   expect(errors).toEqual([]);
 });
 
+test('权限组保存返回 HTTP 200 但业务失败时保留输入并允许重试 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/server-groups');
+  await page.getByText('基础组', { exact: true }).first().click();
+  const modal = page.getByRole('dialog');
+  const name = modal.getByPlaceholder('例如：基础组');
+  const save = modal.getByRole('button', { name: '保存' });
+  const replies = [
+    { status: 'success', message: '操作成功', data: false },
+    { status: 'error', message: '分组未写入' },
+    { success: false, message: '服务拒绝保存' },
+    false,
+    {},
+    { status: 'success', data: null },
+    { data: { success: false } },
+    { message: '不明确的消息' },
+  ];
+  await page.route('**/server/group/save', (route) => replies.length ? route.fulfill({ json: replies.shift() }) : route.fallback());
+  await name.fill('临时分组');
+  const errors = ['未能确认保存结果', '分组未写入', '服务拒绝保存'];
+  for (let remaining = replies.length, i = 0; remaining > 0; remaining--, i++) {
+    await save.click();
+    await expect.poll(() => replies.length).toBe(remaining - 1);
+    await expect(save).toBeEnabled();
+    await expect(modal.getByRole('alert')).toContainText(errors[i] ?? '未能确认保存结果');
+    await expect(name).toHaveValue('临时分组');
+    await expect(page.getByText('操作成功', { exact: true })).toHaveCount(0);
+  }
+  await save.click();
+  await expect(modal).toHaveCount(0);
+});
+
 test('权限组保存较慢时连续回车只提交一次，失败后保留输入并允许重试 @mobile', async ({ page }) => {
   await mockApi(page);
   await login(page);
@@ -2140,6 +2231,47 @@ test('支付配置读取失败不误报空列表，表单重试前不可保存 @
   await expect(dialog.locator('.secret-set')).toBeVisible();
   await expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled();
   expect(captured.filter((c) => c.path === '/payment/save')).toHaveLength(0);
+});
+
+test('主题切换和插件保存必须得到有效确认，插件报错保留编辑内容 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.route('**/admin-theme/select', r => r.fulfill({ json: { themes: ['default', 'minimal'], selected: 'minimal' } }));
+  await page.goto('/assets/admin-next/#/themes');
+  const selector = page.getByText('旧版后台主题', { exact: true }).locator('..').locator('[data-part=trigger]').first();
+  await pick(selector, 'default');
+  await expect(page.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+  await expect(page.getByText('旧版后台主题已生效')).toHaveCount(0);
+  await expect(selector).toContainText('minimal');
+
+  await page.goto('/assets/admin-next/#/plugins');
+  await page.locator('.plugin-list > li').filter({ hasText: 'Telegram' }).getByRole('button', { name: '配置' }).click();
+  const drawer = page.locator('.drawer');
+  const field = drawer.locator('label:has-text("欢迎标题") input');
+  await field.fill('待确认');
+  await page.route('**/plugin/config', r => r.fulfill({ json: { status: 'success', data: false } }), { times: 1 });
+  const save = drawer.getByRole('button', { name: '保存' });
+  await save.click();
+  await expect(drawer.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+  await expect(field).toHaveValue('待确认');
+  await expect(page.getByText('插件配置已保存')).toHaveCount(0);
+  await save.click();
+  await expect(page.getByText('插件配置已保存')).toBeVisible();
+});
+
+test('测试邮件和 Webhook 不得把缺少确认的响应当作成功 @mobile', async ({ page }) => {
+  await mockApi(page);
+  await login(page);
+  await page.goto('/assets/admin-next/#/settings/email');
+  await page.route('**/config/testSendMail', r => r.fulfill({ json: { data: { email: 'admin@example.test' } } }));
+  await page.getByRole('button', { name: '发送测试' }).click();
+  await expect(page.getByText('邮件服务未确认发送，请检查发送日志')).toBeVisible();
+  await expect(page.getByText('测试邮件已发送到当前管理员邮箱')).toHaveCount(0);
+  await page.goto('/assets/admin-next/#/settings/telegram');
+  await page.route('**/config/setTelegramWebhook', r => r.fulfill({ json: { data: { success: false } } }));
+  await page.getByRole('button', { name: '一键设置' }).click();
+  await expect(page.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+  await expect(page.getByText('Webhook 设置成功')).toHaveCount(0);
 });
 
 test('插件、主题、邮件模板：请求格式', async ({ page }) => {

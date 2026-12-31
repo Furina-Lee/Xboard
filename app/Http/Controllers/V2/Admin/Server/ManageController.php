@@ -6,6 +6,7 @@ use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\ServerSave;
 use App\Models\Server;
+use App\Support\ModelWrite;
 use App\Models\ServerGroup;
 use App\Services\AdminSortService;
 use App\Services\NodeSyncService;
@@ -90,6 +91,9 @@ class ManageController extends Controller
             'enabled' => 'nullable|boolean',
         ]);
 
+        if (count($params) === 1) {
+            return $this->fail([422, '没有可更新的节点字段']);
+        }
         $server = Server::find($request->id);
         if (!$server) {
             return $this->fail([400202, '服务器不存在']);
@@ -196,7 +200,7 @@ class ManageController extends Controller
         try {
             $server->u = 0;
             $server->d = 0;
-            $server->save();
+            ModelWrite::save($server, '重置失败');
             
             Log::info("Server {$server->id} ({$server->name}) traffic reset by admin");
             return $this->success(true);
@@ -338,7 +342,7 @@ class ManageController extends Controller
         $copiedServer->code = null;
         $copiedServer->u = 0;
         $copiedServer->d = 0;
-        $copiedServer->save();
+        ModelWrite::save($copiedServer, '复制节点失败');
 
         return $this->success(true);
     }

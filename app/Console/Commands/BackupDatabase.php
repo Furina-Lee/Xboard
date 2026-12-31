@@ -22,7 +22,7 @@ class BackupDatabase extends Command
             foreach ($requiredConfigs as $config) {
                 if (blank(config($config))) {
                     $this->error("❌：缺少必要配置项: $config ， 取消备份");
-                    return;
+                    return self::FAILURE;
                 }
             }
         }
@@ -49,7 +49,7 @@ class BackupDatabase extends Command
                 $this->info("2️⃣：Sqlite备份完成");
             }else{
                 $this->error('备份失败，你的数据库不是sqlite或者mysql');
-                return;
+                return self::FAILURE;
             }
             $this->info('3️⃣：开始压缩备份文件');
             // 使用 gzip 压缩备份文件
@@ -60,15 +60,17 @@ class BackupDatabase extends Command
             // 检查压缩是否成功
             if ($gzipCommand->isSuccessful()) {
                 // 压缩成功，你可以删除原始备份文件
-                file_put_contents($compressedBackupPath, $gzipCommand->getOutput());
+                $compressed = $gzipCommand->getOutput();
+                if ($compressed === '' || file_put_contents($compressedBackupPath, $compressed, LOCK_EX) !== strlen($compressed)) {
+                    throw new \RuntimeException('备份压缩文件写入不完整，已保留原始备份。');
+                }
                 $this->info('4️⃣：文件压缩成功');
                 unlink($databaseBackupPath);
             } else {
                 // 压缩失败，处理错误
                 echo $gzipCommand->getErrorOutput();
                 $this->error('😔：文件压缩失败');
-                unlink($databaseBackupPath);
-                return;
+                return self::FAILURE;
             }
             if (!$isUpload){
                 $this->info("🎉：数据库成功备份到：$compressedBackupPath");
@@ -91,10 +93,11 @@ class BackupDatabase extends Command
                 $this->info("🎉：数据库备份已上传到 Google Cloud Storage: $objectName");
                 File::delete($compressedBackupPath);
             }
+            return self::SUCCESS;
         }catch(\Exception $e){
             Log::channel('backup')->error("😔：数据库备份失败 \n" . $e);
             $this->error("😔：数据库备份失败\n" . $e);
-            File::delete($compressedBackupPath);
+            return self::FAILURE;
         }
     }
 }

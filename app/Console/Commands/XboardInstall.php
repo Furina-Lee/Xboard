@@ -173,7 +173,10 @@ class XboardInstall extends Command
             if ($this->call('config:cache') !== self::SUCCESS) {
                 return self::FAILURE;
             }
-            Artisan::call('cache:clear');
+            if (Artisan::call('cache:clear') !== self::SUCCESS) {
+                $this->error('缓存清理失败，安装已停止。');
+                return self::FAILURE;
+            }
             $this->info('正在导入数据库请稍等...');
             $status = Artisan::call("migrate", ['--force' => true]);
             $this->info(Artisan::output());
@@ -256,7 +259,7 @@ class XboardInstall extends Command
             $contents .= "\n{$key}={$value}\n";
         }
 
-        return file_put_contents($envPath, $contents) !== false;
+        return file_put_contents($envPath, $contents, LOCK_EX) === strlen($contents);
     }
 
     private function saveToEnv($data = [])

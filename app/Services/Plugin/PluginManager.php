@@ -3,6 +3,8 @@
 namespace App\Services\Plugin;
 
 use App\Models\Plugin;
+use App\Support\DirectoryPublisher;
+use App\Support\ModelWrite;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -89,7 +91,6 @@ class PluginManager
             $pluginFile = $this->getPluginPath($implementation) . '/Plugin.php';
             if (!File::exists($pluginFile)) {
                 Log::warning("Plugin class file not found: {$pluginFile}");
-                Plugin::query()->where('code', $pluginCode)->delete();
                 return null;
             }
             require_once $pluginFile;
@@ -181,7 +182,7 @@ class PluginManager
         }
 
         $config = json_decode(File::get($configFile), true);
-        if (!$this->validateConfig($config)) {
+        if (!is_array($config) || !$this->validateConfig($config)) {
             throw new \Exception('Invalid plugin config');
         }
 
@@ -198,41 +199,26 @@ class PluginManager
         // 运行数据库迁移
         $this->runMigrations(pluginCode: $pluginCode);
 
-        DB::beginTransaction();
-        try {
-            // 提取配置默认值
-            $defaultValues = $this->extractDefaultConfig($config);
-
-            // 创建插件实例
+        return DB::transaction(function () use ($config, $pluginCode) {
             $plugin = $this->loadPlugin($pluginCode);
+            if (!$plugin) {
+                throw new \Exception('无法加载插件入口');
+            }
 
-            // 注册到数据库
-            Plugin::create([
+            $registration = new Plugin([
                 'code' => $pluginCode,
                 'name' => $config['name'],
                 'version' => $config['version'],
                 'type' => $config['type'] ?? Plugin::TYPE_FEATURE,
                 'is_enabled' => false,
-                'config' => json_encode($defaultValues),
+                'config' => json_encode($this->extractDefaultConfig($config), JSON_THROW_ON_ERROR),
                 'installed_at' => now(),
             ]);
-
-            // 运行插件安装方法
-            if (method_exists($plugin, 'install')) {
-                $plugin->install();
-            }
-
-            // 发布插件资源
+            ModelWrite::save($registration, '保存插件安装记录失败');
+            $plugin->install();
             $this->publishAssets($pluginCode);
-
-            DB::commit();
             return true;
-        } catch (\Exception $e) {
-            if (DB::transactionLevel() > 0) {
-                DB::rollBack();
-            }
-            throw $e;
-        }
+        });
     }
 
     /**
@@ -302,7 +288,9 @@ class PluginManager
         if (File::exists($assetsPath)) {
             $publishPath = public_path('plugins/' . $pluginCode);
             File::ensureDirectoryExists($publishPath);
-            File::copyDirectory($assetsPath, $publishPath);
+            if (!File::copyDirectory($assetsPath, $publishPath)) {
+                throw new \RuntimeException('发布插件资源失败');
+            }
         }
     }
 
@@ -351,44 +339,31 @@ class PluginManager
      */
     public function enable(string $pluginCode): bool
     {
-        $plugin = $this->loadPlugin($pluginCode);
+        return DB::transaction(function () use ($pluginCode) {
+            $dbPlugin = $this->installedPlugin($pluginCode);
+            $plugin = $this->loadPlugin($pluginCode);
+            if (!$plugin) {
+                throw new \Exception('无法加载插件入口');
+            }
+            if (!empty($dbPlugin->config)) {
+                $values = json_decode($dbPlugin->config, true, flags: JSON_THROW_ON_ERROR) ?: [];
+                $plugin->setConfig($this->castConfigValuesByType($pluginCode, $values));
+            }
+            $dbPlugin->is_enabled = true;
+            ModelWrite::save($dbPlugin, '保存插件启用状态失败');
 
-        if (!$plugin) {
-            Plugin::where('code', $pluginCode)->delete();
-            throw new \Exception('Plugin not found: ' . $pluginCode);
-        }
+            $this->registerServiceProvider($pluginCode);
+            $this->loadRoutes($pluginCode);
+            $this->loadViews($pluginCode);
+            $plugin->boot();
+            return true;
+        });
+    }
 
-        // 获取插件配置
-        $dbPlugin = Plugin::query()
-            ->where('code', $pluginCode)
-            ->first();
-
-        if ($dbPlugin && !empty($dbPlugin->config)) {
-            $values = json_decode($dbPlugin->config, true) ?: [];
-            $values = $this->castConfigValuesByType($pluginCode, $values);
-            $plugin->setConfig($values);
-        }
-
-        // 注册服务提供者
-        $this->registerServiceProvider($pluginCode);
-
-        // 加载路由
-        $this->loadRoutes($pluginCode);
-
-        // 加载视图
-        $this->loadViews($pluginCode);
-
-        // 更新数据库状态
-        Plugin::query()
-            ->where('code', $pluginCode)
-            ->update([
-                'is_enabled' => true,
-                'updated_at' => now(),
-            ]);
-        // 初始化插件
-        $plugin->boot();
-
-        return true;
+    private function installedPlugin(string $pluginCode): Plugin
+    {
+        return Plugin::where('code', $pluginCode)->lockForUpdate()->first()
+            ?? throw new \Exception('插件尚未安装或已卸载');
     }
 
     /**
@@ -396,21 +371,17 @@ class PluginManager
      */
     public function disable(string $pluginCode): bool
     {
-        $plugin = $this->loadPlugin($pluginCode);
-        if (!$plugin) {
-            throw new \Exception('Plugin not found');
-        }
-
-        Plugin::query()
-            ->where('code', $pluginCode)
-            ->update([
-                'is_enabled' => false,
-                'updated_at' => now(),
-            ]);
-
-        $plugin->cleanup();
-
-        return true;
+        return DB::transaction(function () use ($pluginCode) {
+            $dbPlugin = $this->installedPlugin($pluginCode);
+            $plugin = $this->loadPlugin($pluginCode);
+            if (!$plugin) {
+                throw new \Exception('无法加载插件入口');
+            }
+            $dbPlugin->is_enabled = false;
+            ModelWrite::save($dbPlugin, '保存插件禁用状态失败');
+            $plugin->cleanup();
+            return true;
+        });
     }
 
     /**
@@ -420,7 +391,7 @@ class PluginManager
     {
         $this->disable($pluginCode);
         $this->runMigrationsRollback($pluginCode);
-        Plugin::query()->where('code', $pluginCode)->delete();
+        ModelWrite::delete(Plugin::where('code', $pluginCode)->firstOrFail(), '删除插件安装记录失败');
 
         return true;
     }
@@ -434,20 +405,18 @@ class PluginManager
      */
     public function delete(string $pluginCode): bool
     {
-        if (Plugin::where('code', $pluginCode)->exists()) {
-            $this->uninstall($pluginCode);
-        }
-
         if ($this->isCorePlugin($pluginCode)) {
             throw new \Exception('核心插件不允许删除');
         }
 
         $pluginPath = $this->getUserPluginPath($pluginCode);
-        if (!File::exists($pluginPath)) {
+        if (!File::isDirectory($pluginPath)) {
             throw new \Exception('插件不存在');
         }
-
-        File::deleteDirectory($pluginPath);
+        if (Plugin::where('code', $pluginCode)->exists()) {
+            $this->uninstall($pluginCode);
+        }
+        DirectoryPublisher::remove($pluginPath, '删除插件文件失败');
 
         return true;
     }
@@ -498,28 +467,33 @@ class PluginManager
             throw new \Exception('Plugin is already up to date');
         }
 
-        $this->disable($pluginCode);
+        // Migrations can execute DDL, which implicitly commits transactions on MySQL.
         $this->runMigrations($pluginCode);
-
-        $plugin = $this->loadPlugin($pluginCode);
-            if ($plugin) {
-                if (!empty($dbPlugin->config)) {
-                    $values = json_decode($dbPlugin->config, true) ?: [];
-                    $values = $this->castConfigValuesByType($pluginCode, $values);
-                    $plugin->setConfig($values);
-                }
-
-                $plugin->update($oldVersion, $newVersion);
+        return DB::transaction(function () use ($pluginCode, $oldVersion, $newVersion) {
+            $record = $this->installedPlugin($pluginCode);
+            if ($record->version !== $oldVersion) {
+                throw new \RuntimeException('插件版本已变化，请刷新后重试');
             }
-
-        $dbPlugin->update([
-            'version' => $newVersion,
-            'updated_at' => now(),
-        ]);
-
-        $this->enable($pluginCode);
-
-        return true;
+            $plugin = $this->loadPlugin($pluginCode);
+            if (!$plugin) {
+                throw new \Exception('无法加载插件入口');
+            }
+            $enabled = $record->is_enabled;
+            if ($enabled) {
+                $this->disable($pluginCode);
+            }
+            if (!empty($record->config)) {
+                $values = json_decode($record->config, true, flags: JSON_THROW_ON_ERROR) ?: [];
+                $plugin->setConfig($this->castConfigValuesByType($pluginCode, $values));
+            }
+            $plugin->update($oldVersion, $newVersion);
+            $record->version = $newVersion;
+            ModelWrite::save($record, '保存插件版本失败');
+            if ($enabled) {
+                $this->enable($pluginCode);
+            }
+            return true;
+        });
     }
 
     /**
@@ -532,67 +506,61 @@ class PluginManager
     public function upload($file): bool
     {
         $tmpPath = storage_path('tmp/plugins');
-        if (!File::exists($tmpPath)) {
-            File::makeDirectory($tmpPath, 0755, true);
-        }
-
-        $extractPath = $tmpPath . '/' . uniqid();
+        File::ensureDirectoryExists($tmpPath);
+        $extractPath = $tmpPath . '/' . bin2hex(random_bytes(12));
         $zip = new \ZipArchive();
-
         if ($zip->open($file->path()) !== true) {
             throw new \Exception('无法打开插件包文件');
         }
 
-        $zip->extractTo($extractPath);
-        $zip->close();
-
-        $configFile = File::glob($extractPath . '/*/config.json');
-        if (empty($configFile)) {
-            $configFile = File::glob($extractPath . '/config.json');
-        }
-
-        if (empty($configFile)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件包格式错误：缺少配置文件');
-        }
-
-        $pluginPath = dirname(reset($configFile));
-        $config = json_decode(File::get($pluginPath . '/config.json'), true);
-
-        if (!$this->validateConfig($config)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件配置文件格式错误');
-        }
-
-        $targetPath = $this->getUserPluginPath($config['code']);
-        if (File::exists($targetPath)) {
-            $installedConfigPath = $targetPath . '/config.json';
-            if (!File::exists($installedConfigPath)) {
-                throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
-            }
-            $installedConfig = json_decode(File::get($installedConfigPath), true);
-
-            $oldVersion = $installedConfig['version'] ?? null;
-            $newVersion = $config['version'] ?? null;
-            if (!$oldVersion || !$newVersion) {
-                throw new \Exception('插件缺少版本号，无法判断是否可升级');
-            }
-            if (version_compare($newVersion, $oldVersion, '<=')) {
-                throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+        try {
+            try {
+                if (!$zip->extractTo($extractPath)) {
+                    throw new \RuntimeException('解压插件包失败');
+                }
+            } finally {
+                $zip->close();
             }
 
-            File::deleteDirectory($targetPath);
+            $configFiles = File::glob($extractPath . '/*/config.json') ?: File::glob($extractPath . '/config.json');
+            if (!$configFiles) {
+                throw new \Exception('插件包格式错误：缺少配置文件');
+            }
+            $pluginPath = dirname(reset($configFiles));
+            $config = json_decode(File::get($pluginPath . '/config.json'), true);
+            if (!is_array($config) || !$this->validateConfig($config)) {
+                throw new \Exception('插件配置文件格式错误');
+            }
+            if (!File::isFile($pluginPath . '/Plugin.php')) {
+                throw new \Exception('插件包缺少入口文件');
+            }
+            $code = $config['code'];
+            $targetPath = $this->getUserPluginPath($code);
+            if (File::exists($targetPath)) {
+                $installedConfigPath = $targetPath . '/config.json';
+                if (!File::exists($installedConfigPath)) {
+                    throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
+                }
+                $installedConfig = json_decode(File::get($installedConfigPath), true);
+                $oldVersion = $installedConfig['version'] ?? null;
+                if (!$oldVersion || !version_compare($config['version'], $oldVersion, '>')) {
+                    throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+                }
+            }
+
+            // Retain the previous package until registration and version writes succeed.
+            DirectoryPublisher::replace($pluginPath, $targetPath, 'Plugin.php', 'plugin', function () use ($code) {
+                unset($this->configTypesCache[$code]);
+                if (Plugin::where('code', $code)->exists() && !$this->update($code)) {
+                    throw new \RuntimeException('插件升级失败');
+                }
+            });
+            return true;
+        } finally {
+            if (File::isDirectory($extractPath)) {
+                File::deleteDirectory($extractPath);
+            }
         }
-
-        File::copyDirectory($pluginPath, $targetPath);
-        File::deleteDirectory($pluginPath);
-        File::deleteDirectory($extractPath);
-
-        if (Plugin::where('code', $config['code'])->exists()) {
-            return $this->update($config['code']);
-        }
-
-        return true;
     }
 
     /**

@@ -29,6 +29,7 @@ export default function CouponsPage() {
   const q = useDebounced(search);
   const [type, setType] = useState<'all' | '1' | '2'>('all');
   const [editing, setEditing] = useState<Coupon | 'new' | null>(null);
+  const [saving, setSaving] = useState<Set<number>>(new Set());
 
   const filter = useMemo(() => {
     const f: Filter[] = [];
@@ -41,14 +42,28 @@ export default function CouponsPage() {
   const rows = useMemo(() => data?.data ?? [], [data]);
 
   const toggleShow = async (c: Coupon, show: boolean) => {
-    if (data) setData({ ...data, data: rows.map((x) => (x.id === c.id ? { ...x, show } : x)) });
+    if (saving.has(c.id)) return;
+    setSaving(prev => new Set(prev).add(c.id));
     try {
-      // 兼容旧版接口成功时返回的空响应体。
-      await api.post('/coupon/update', { id: c.id, show }, { allowEmpty: true });
+      await api.post('/coupon/update', { id: c.id, show }, {
+        confirmEmpty: async (signal) => {
+          const result = await api.post<Paged<Coupon>>('/coupon/fetch', {
+            current: 1, pageSize: 1, filter: [{ id: 'id', value: [c.id] }],
+          }, { signal });
+          return result.data?.some(row => row.id === c.id && row.show === show) ?? false;
+        },
+      });
+      setData(prev => prev && { ...prev, data: prev.data.map(row => row.id === c.id ? { ...row, show } : row) });
       fb.success(show ? '已启用' : '已停用');
     } catch (e) {
       fb.error(e);
       reload();
+    } finally {
+      setSaving(prev => {
+        const next = new Set(prev);
+        next.delete(c.id);
+        return next;
+      });
     }
   };
 
@@ -134,7 +149,7 @@ export default function CouponsPage() {
         );
       },
     },
-    { key: 'show', title: '启用', render: (c) => <Switch checked={!!c.show} onChange={(v) => toggleShow(c, v)} label={<span className="sr-only">{c.name} 启用</span>} /> },
+    { key: 'show', title: '启用', render: (c) => <Switch checked={!!c.show} disabled={saving.has(c.id)} onChange={(v) => toggleShow(c, v)} label={<span className="sr-only">{c.name} 启用</span>} /> },
     {
       key: 'actions',
       title: '',

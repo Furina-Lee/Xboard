@@ -70,6 +70,9 @@ export function BatchUpdateModal({ action: initialAction, scopeText, body, planQ
         ...payload, confirmation: data.confirmation,
       });
       const { matched, updated } = res.data;
+      if (!Number.isInteger(updated) || updated < 0 || updated > matched || matched !== data.matched) {
+        throw new Error('无法确认实际更新人数，请刷新后核对，避免重复执行');
+      }
       fb.success(matched === 0 ? '没有符合条件的用户，未做修改' : `已修改 ${updated} 个用户`);
       onDone();
     } catch (e) {

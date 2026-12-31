@@ -9,6 +9,7 @@ use App\Services\AdminSortService;
 use App\Services\EpayProtocol;
 use App\Services\EpayVerification;
 use App\Support\SecretFields;
+use App\Support\ModelWrite;
 use App\Services\PaymentService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -137,7 +138,8 @@ class PaymentController extends Controller
         $payment = Payment::find($request->input('id'));
         if (!$payment)
             return $this->fail([400202, '支付方式不存在']);
-        return $this->success($payment->delete());
+        ModelWrite::delete($payment);
+        return $this->success(true);
     }
 
 

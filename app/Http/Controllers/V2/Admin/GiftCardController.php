@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\GiftCardCode;
 use App\Models\GiftCardTemplate;
 use App\Models\GiftCardUsage;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -85,7 +86,7 @@ class GiftCardController extends Controller
 
         $this->validateRewardPlans(new GiftCardTemplate($request->only('type', 'rewards')));
         try {
-            $template = GiftCardTemplate::create([
+            $template = new GiftCardTemplate([
                 'name' => $request->input('name'),
                 'description' => $request->input('description'),
                 'type' => $request->input('type'),
@@ -103,6 +104,7 @@ class GiftCardController extends Controller
                 'updated_at' => time(),
             ]);
 
+            ModelWrite::save($template);
             return $this->success($template);
         } catch (\Exception $e) {
             Log::error('创建礼品卡模板失败', [
@@ -152,12 +154,12 @@ class GiftCardController extends Controller
             $updateData = collect($validatedData)->except('id')->all();
 
             if (empty($updateData)) {
-                return $this->success($template);
+                return $this->fail([422, '没有可更新的礼品卡模板字段']);
             }
 
             $updateData['updated_at'] = time();
 
-            $template->update($updateData);
+            ModelWrite::save($template->fill($updateData));
 
             return $this->success($template->fresh());
         } catch (\Exception $e) {
@@ -190,7 +192,7 @@ class GiftCardController extends Controller
         }
 
         try {
-            $template->delete();
+            ModelWrite::delete($template);
             return $this->success(true);
         } catch (\Exception $e) {
             Log::error('删除礼品卡模板失败', [
@@ -546,11 +548,11 @@ class GiftCardController extends Controller
             $updateData = collect($validatedData)->except('id')->all();
 
             if (empty($updateData)) {
-                return $this->success($code);
+                return $this->fail([422, '没有可更新的礼品卡字段']);
             }
 
             $updateData['updated_at'] = time();
-            $code->update($updateData);
+            ModelWrite::save($code->fill($updateData));
 
             return $this->success($code->fresh());
         } catch (\Exception $e) {

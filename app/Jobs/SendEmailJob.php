@@ -35,7 +35,7 @@ class SendEmailJob implements ShouldQueue
     public function handle()
     {
         $mailLog = MailService::sendEmail($this->params);
-        if ($mailLog['error']) {
+        if ($mailLog['error'] && $mailLog['error'] !== MailService::NOT_SENT) {
             $this->release(); //发送失败将触发重试
         }
     }

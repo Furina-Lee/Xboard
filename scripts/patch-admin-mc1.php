@@ -22,6 +22,45 @@ function replaceOnce(string $source, string $before, string $after): string
 }
 
 $helpers = <<<'JS'
+// Consume only failures already shown by Axios, and only at terminal UI
+// callbacks. Errors in a success handler must still surface.
+const xboardReportedFailures = new WeakSet();
+function xboardRejectReported(reason) {
+  const error = reason && typeof reason === "object" ? reason : {code: -1, message: reason, data: null};
+  xboardReportedFailures.add(error);
+  return Promise.reject(error);
+}
+function xboardHandleReported(error) {
+  if (!xboardReportedFailures.has(error)) throw error;
+}
+function xboardAfterWrite(request, onSuccess) {
+  return request.then(onSuccess, xboardHandleReported);
+}
+function xboardUnconfirmedWrite() {
+  const message = ({"zh-CN":"未能确认保存结果，请刷新后核对","ru-RU":"Не удалось подтвердить сохранение. Обновите страницу и проверьте данные."})[lL.language] || "Could not confirm the save. Refresh and check the result.";
+  gE.error(message);
+  return xboardRejectReported({code: -1, message, data: null});
+}
+function XboardWriteSwitch({value, save, refresh}) {
+  const [pending, setPending] = H.useState(false);
+  const lock = H.useRef(false);
+  async function toggle(next) {
+    if (lock.current) return;
+    lock.current = true;
+    setPending(true);
+    try {
+      const result = await save(next);
+      if (result !== true && result?.data !== true) await xboardUnconfirmedWrite();
+      await refresh();
+    } catch (error) {
+      xboardHandleReported(error);
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }
+  return Q.jsx(oZt, {checked: value === true || value === 1 || value === "1", disabled: pending, onCheckedChange: toggle});
+}
 function xboardMc1Random(size) {
   return Array.from(crypto.getRandomValues(new Uint8Array(size)),
     byte => byte.toString(16).padStart(2, "0")).join("");
@@ -78,6 +117,99 @@ function xboardMc1SniControl(form, field, t) {
   ]});
 }
 JS;
+
+// Reject business errors before the legacy mutation callbacks can show a success toast.
+$source = replaceOnce($source,
+    'TL.interceptors.response.use(e=>e?.data||{code:-1,message:lL.t("common:http.unknownError")},e=>{',
+    <<<'JS'
+TL.interceptors.response.use(e=>{
+  const data = e?.data;
+  const path = e?.config?.url?.split("?")[0] || "";
+  const write = e?.config?.method?.toLowerCase() === "post" &&
+    !["/fetch","/getThemeConfig","/getPaymentForm","/getStatUser","/order/detail"].some(suffix=>path.endsWith(suffix));
+  const failed = ["fail","failed","error",false].includes(data?.status) || data?.success === false || data?.ok === false;
+  if (failed) {
+    const message = Object.values(data.errors || {}).flat()[0] || data.message || lL.t("common:http.unknownError");
+    gE.error(message);
+    return xboardRejectReported({code: -1, message, data: null});
+  }
+  if (write && e.config.responseType === "blob") {
+    if (!(data instanceof Blob) || /json/i.test(data.type)) return xboardUnconfirmedWrite();
+    return data.slice(0, 512).text().then(prefix => {
+      const [header, row] = prefix.trimStart().split(/\r?\n/, 2);
+      if (["<", "{", "["].includes(header[0]) || !header.includes(",") ||
+          (!path.endsWith("/user/dumpCSV") && !row?.trim())) return xboardUnconfirmedWrite();
+      return data;
+    });
+  }
+  // The legacy coupon generator receives the CSV as text, not a JSON envelope.
+  if (write && path.endsWith("/coupon/generate") && typeof data === "string") {
+    return /^"?(?:名称|name)"?,[^\n]*\n[^\n]*\S/i.test(data.trimStart()) ? data : xboardUnconfirmedWrite();
+  }
+  if (write && data !== true) {
+    const rejected = data?.data === false || data?.data === null || data?.data?.success === false || data?.data?.ok === false;
+    const confirmed = data?.status === "success" || data?.success === true || data?.ok === true || data?.data != null ||
+      (path.includes("/plugin/") && typeof data?.message === "string" && data.message.trim());
+    if (rejected || !confirmed) return xboardUnconfirmedWrite();
+  }
+  return data ?? {code:-1,message:lL.t("common:http.unknownError")};
+},e=>{
+JS);
+
+$source = replaceOnce($source, 'Promise.reject(e.response?.data||{data:null,code:-1,message:lL.t("common:http.unknownError")})',
+    'xboardRejectReported(e.response?.data||{data:null,code:-1,message:lL.t("common:http.unknownError")})');
+$source = replaceOnce($source, 'const i=await nT(e);if(e.generate_count&&"string"==typeof i)',
+    'const i=await nT(e).catch(xboardHandleReported);if(i===undefined)return;if(e.generate_count&&"string"!=typeof i){await xboardUnconfirmedWrite().catch(xboardHandleReported);return}if(e.generate_count)');
+
+// The pinned build uses uncontrolled switches. A rejected toggle must not look saved.
+$switches = [
+    'defaultChecked:t.getValue("enable"),onCheckedChange:async()=>{const{data:n}=await fD({id:t.original.id});n||e()}' => 'value:t.getValue("enable"),save:()=>fD({id:t.original.id})',
+    'defaultChecked:t.getValue("show"),onCheckedChange:async()=>{const{data:n}=await wD(t.original.id);n||e()}' => 'value:t.getValue("show"),save:()=>wD(t.original.id)',
+    'defaultChecked:t.getValue("show"),onCheckedChange:async()=>{DD({id:t.original.id}).then(({data:t})=>{t||e()})}' => 'value:t.getValue("show"),save:()=>DD({id:t.original.id})',
+    'defaultChecked:t.original.show,onCheckedChange:n=>{rT({id:t.original.id,show:n}).then(({data:t})=>!t&&e())}' => 'value:t.original.show,save:n=>rT({id:t.original.id,show:n})',
+];
+foreach (['show', 'sell', 'renew'] as $flag) {
+    $from = 'defaultChecked:t.getValue("' . $flag . '"),onCheckedChange:n=>{MD({id:t.original.id,' . $flag . ':n}).then(({data:t})=>{!t&&e()})}';
+    $switches[$from] = 'value:t.getValue("' . $flag . '"),save:n=>MD({id:t.original.id,' . $flag . ':n})';
+}
+foreach ($switches as $before => $after) {
+    $source = replaceOnce($source, 'Q.jsx(oZt,{' . $before . '})', 'Q.jsx(XboardWriteSwitch,{' . $after . ',refresh:e})');
+}
+
+// Do not swallow failures in the shared HTTP client. Only these fire-and-forget
+// forms/actions omit an error callback in the pinned build.
+foreach ([
+    'kT.saveSettings(e)', '_D({ids:a.map(e=>e.id)})', 'WL(e,t)', 'HL(t)', 'zL(i)',
+    'kT.updateSystemConfig({frontend_theme:e})', 'yD(t)', 'xD(n.original.id)', 'CD(m.map(e=>e.id))',
+    'ED(t)', 'LD({id:t.original.id})', 'TD({ids:a.map(e=>e.id)})', 'rD(t)', 'YL({id:e.id})',
+    'JL({id:e.id})', 'KL({id:e.id})', 'sD({id:n.original.id})', 'cD({id:n.original.id})',
+    'AD({id:e.id})', 'OD(e)', 'PD(e)', 'zD(t)', 'iT({id:e.id})', 'lT(t.original.id)', 'aT(i)',
+] as $request) {
+    $source = replaceOnce($source, $request . '.then(', 'xboardAfterWrite(' . $request . ',');
+}
+
+// The remaining async click handlers have no catch. Stop *before* the success
+// effects (closing the form, clearing the ticket draft, etc.) on a rejected API call.
+foreach ([
+    'QL(t)', 'VD({trade_no:n.original.trade_no})', 'WD({trade_no:n.original.trade_no})',
+    'HD({trade_no:n.original.trade_no,commission_status:J$t.PROCESSING})',
+    'HD({trade_no:n.original.trade_no,commission_status:J$t.INVALID})',
+    'wT(r.original.id)', 'wT(_)', 'wT(n)', 'xT({id:_,message:e})',
+] as $request) {
+    $source = replaceOnce($source, 'await ' . $request . ',', 'if(!await xboardAfterWrite(' . $request . ',()=>true))return;');
+}
+foreach (['pD(t)', 'qL({...s,type:l,transfer_enable:i})'] as $request) {
+    $source = replaceOnce($source, '(await ' . $request . ').data&&', '(await ' . $request . '.catch(xboardHandleReported))?.data&&');
+}
+foreach ([
+    'const{data:n}=await mD({id:t.original.id})',
+    'const{data:t}=await fT({user_id:e.id,reason:o.trim()||void 0})',
+    'const{data:s}=await cT(n)',
+] as $statement) {
+    $source = replaceOnce($source, $statement . ';', $statement . '.catch(xboardHandleReported)??{};');
+}
+$source = replaceOnce($source, 'const s=await cT(n);if(s&&s instanceof Blob)',
+    'const s=await cT(n).catch(xboardHandleReported);if(s&&s instanceof Blob)');
 
 $source = replaceOnce($source, 'function m4t({dialogTrigger:e,value:t,setValue:n,templateType:i})',
     "\n" . $helpers . "\n" . 'function m4t({dialogTrigger:e,value:t,setValue:n,templateType:i,mc1Template:mxTemplate,mundoRdpTemplate:rdpTemplate})');

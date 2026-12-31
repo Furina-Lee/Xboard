@@ -43,6 +43,36 @@ class GiftCodeManagementTest extends TestCase
         ]);
     }
 
+    public function test_cancelled_gift_template_writes_do_not_return_success(): void
+    {
+        $template = $this->template();
+        GiftCardTemplate::saving(static fn () => false);
+        GiftCardTemplate::deleting(static fn () => false);
+        foreach ([
+            'create-template' => ['name' => 'New', 'type' => GiftCardTemplate::TYPE_GENERAL, 'rewards' => ['balance' => 100]],
+            'update-template' => ['id' => $template->id, 'name' => 'Edited'],
+            'delete-template' => ['id' => $template->id],
+        ] as $action => $payload) {
+            $this->postJson("$this->url/gift-card/$action", $payload)->assertStatus(500)->assertJsonPath('status', 'fail');
+        }
+        $this->assertSame(1, GiftCardTemplate::count());
+        $this->assertSame($template->name, $template->fresh()->name);
+    }
+
+    public function test_cancelled_gift_code_edit_keeps_original_limits(): void
+    {
+        $code = GiftCardCode::create([
+            'template_id' => $this->template()->id, 'code' => 'ORIGINAL', 'max_usage' => 1,
+            'status' => GiftCardCode::STATUS_UNUSED, 'usage_count' => 0,
+        ]);
+        $this->postJson("$this->url/gift-card/update-template", ['id' => $code->template_id])->assertUnprocessable();
+        $this->postJson("$this->url/gift-card/update-code", ['id' => $code->id])->assertUnprocessable();
+        GiftCardCode::updating(static fn () => false);
+        $this->postJson("$this->url/gift-card/update-code", ['id' => $code->id, 'max_usage' => 9])
+            ->assertStatus(500)->assertJsonPath('status', 'fail');
+        $this->assertSame(1, $code->refresh()->max_usage);
+    }
+
     public function test_a_trial_plan_cannot_be_removed_until_the_setting_is_changed(): void
     {
         $plan = $this->plan();

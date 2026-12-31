@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\MailTemplate;
 use App\Services\MailService;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
@@ -69,7 +70,8 @@ class MailTemplateController extends Controller
             return $this->fail([422, implode('; ', $errors)]);
         }
 
-        MailTemplate::updateOrCreate(
+        ModelWrite::updateOrCreate(
+            MailTemplate::class,
             ['name' => $params['name']],
             ['subject' => $params['subject'], 'content' => $params['content']]
         );
@@ -86,7 +88,10 @@ class MailTemplateController extends Controller
             return $this->fail([404, '模板不存在']);
         }
 
-        MailTemplate::where('name', $name)->delete();
+        $existing = MailTemplate::where('name', $name)->first();
+        if ($existing) {
+            ModelWrite::delete($existing, '重置邮件模板失败');
+        }
         Cache::forget("mail_template:{$name}");
         return $this->success(true);
     }

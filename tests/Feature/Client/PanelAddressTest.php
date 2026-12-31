@@ -76,6 +76,7 @@ final class PanelAddressTest extends TestCase
         $messages = [];
         Mail::shouldReceive('send')->twice()->andReturnUsing(function ($view, $values) use (&$messages) {
             $messages[$view] = $values;
+            return \Mockery::mock(\Illuminate\Mail\SentMessage::class);
         });
         Queue::assertPushed(SendEmailJob::class, 2);
         Queue::pushed(SendEmailJob::class)->each(fn ($job) => $job->handle());

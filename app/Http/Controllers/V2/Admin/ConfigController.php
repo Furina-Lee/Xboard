@@ -49,6 +49,9 @@ class ConfigController extends Controller
                 'url' => url('/')
             ]
         ]);
+        if ($mailLog['error'] !== null) {
+            return $this->fail([502, '测试邮件未发送，请检查邮件配置和发送日志。']);
+        }
         return response([
             'data' => $mailLog,
         ]);
@@ -68,8 +71,13 @@ class ConfigController extends Controller
         ]);
         $telegramService = new TelegramService($token);
         $telegramService->getMe();
-        $telegramService->setWebhook(url: $hookUrl);
-        $telegramService->registerBotCommands();
+        $webhook = $telegramService->setWebhook(url: $hookUrl);
+        if (($webhook->result ?? null) !== true) {
+            return $this->fail([502, 'Telegram 未确认 Webhook 设置，请检查后重试。']);
+        }
+        if (!$telegramService->registerBotCommands()) {
+            return $this->fail([502, 'Webhook 已设置，但机器人命令注册失败，请检查配置后重试。']);
+        }
         return $this->success([
             'success' => true,
             'webhook_url' => $hookUrl,
@@ -237,6 +245,9 @@ class ConfigController extends Controller
     public function save(ConfigSave $request)
     {
         $data = $request->validated();
+        if (!$data) {
+            throw ValidationException::withMessages(['config' => '没有可保存的系统配置，请刷新页面后重试']);
+        }
 
         $templateKeys = [
             'subscribe_template_singbox' => 'singbox',

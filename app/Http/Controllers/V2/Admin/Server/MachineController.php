@@ -9,6 +9,7 @@ use App\Models\ServerMachine;
 use App\Models\ServerMachineLoadHistory;
 use App\Services\NodeInstallerSettings;
 use App\Services\NodeSyncService;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -52,7 +53,7 @@ class MachineController extends Controller
         ]);
 
         if (!empty($params['id'])) {
-            $machine = ServerMachine::find($params['id']);
+            $machine = ServerMachine::findOrFail($params['id']);
             $update = ['name' => $params['name']];
             if (array_key_exists('notes', $params)) {
                 $update['notes'] = $params['notes'];
@@ -60,17 +61,18 @@ class MachineController extends Controller
             if (array_key_exists('is_active', $params)) {
                 $update['is_active'] = $params['is_active'];
             }
-            $machine->update($update);
+            ModelWrite::save($machine->fill($update));
             return $this->success(true);
         }
 
         return DB::transaction(function () use ($request, $params) {
-            $machine = ServerMachine::create([
+            $machine = new ServerMachine([
                 'name' => $params['name'],
                 'notes' => $params['notes'] ?? null,
                 'is_active' => $params['is_active'] ?? true,
                 'token' => ServerMachine::generateToken(),
             ]);
+            ModelWrite::save($machine, '创建机器失败');
 
             return $this->success([
                 'id' => $machine->id,
@@ -89,9 +91,10 @@ class MachineController extends Controller
             'id' => 'required|integer|exists:v2_server_machine,id',
         ]);
 
-        $machine = ServerMachine::find($params['id']);
+        $machine = ServerMachine::findOrFail($params['id']);
         $token = ServerMachine::generateToken();
-        $machine->update(['token' => $token]);
+        $machine->token = $token;
+        ModelWrite::save($machine, '重置机器令牌失败');
 
         return $this->success(['token' => $token]);
     }
@@ -135,15 +138,13 @@ class MachineController extends Controller
             'id' => 'required|integer|exists:v2_server_machine,id',
         ]);
 
-        $machine = ServerMachine::find($params['id']);
-        $machineId = $machine->id;
-
-        // Detach nodes first (sets machine_id = null), then delete and notify
-        Server::where('machine_id', $machineId)->update(['machine_id' => null]);
-        $machine->delete();
-
-        // Notify with empty node list so WS process cleans up registry
-        NodeSyncService::notifyMachineNodesChanged($machineId);
+        DB::transaction(static function () use ($params) {
+            $machine = ServerMachine::lockForUpdate()->findOrFail($params['id']);
+            $machineId = $machine->id;
+            Server::where('machine_id', $machineId)->update(['machine_id' => null]);
+            ModelWrite::delete($machine);
+            DB::afterCommit(static fn () => NodeSyncService::notifyMachineNodesChanged($machineId));
+        });
 
         return $this->success(true);
     }

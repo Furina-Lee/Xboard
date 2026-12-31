@@ -14,16 +14,16 @@ class UserUpdate extends FormRequest
     public function rules()
     {
         return [
-            'remind_expire' => 'in:0,1',
-            'remind_traffic' => 'in:0,1'
+            'remind_expire' => 'required_without:remind_traffic|in:0,1',
+            'remind_traffic' => 'required_without:remind_expire|in:0,1'
         ];
     }
 
     public function messages()
     {
         return [
-            'show.in' => __('Incorrect format of expiration reminder'),
-            'renew.in' => __('Incorrect traffic alert format')
+            'remind_expire.in' => __('Incorrect format of expiration reminder'),
+            'remind_traffic.in' => __('Incorrect traffic alert format')
         ];
     }
 }

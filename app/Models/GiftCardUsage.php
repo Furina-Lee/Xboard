@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ModelWrite;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -93,7 +94,7 @@ class GiftCardUsage extends Model
         array $rewards,
         array $options = []
     ): self {
-        return self::create([
+        $usage = new self([
             'code_id' => $code->id,
             'template_id' => $code->template_id,
             'user_id' => $user->id,
@@ -108,5 +109,7 @@ class GiftCardUsage extends Model
             'notes' => $options['notes'] ?? null,
             'created_at' => time(),
         ]);
+        ModelWrite::save($usage, '礼品卡兑换记录保存失败');
+        return $usage;
     }
-} 
+}

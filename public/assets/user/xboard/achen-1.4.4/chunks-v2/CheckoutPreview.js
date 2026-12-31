@@ -1,11 +1,11 @@
 // Use the same Vue runtime, product model, currency formatter and styles as achen 1.4.4.
-import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js?v=6fde4e5bf099';
-import {createPricing, handlingFee} from './CheckoutAmounts.js?v=6fde4e5bf099';
-import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js?v=6fde4e5bf099';
-import {a as money} from './format-C2VUhkBf.js?v=6fde4e5bf099';
-import {r as clean} from './richText-CVMzBGou.js?v=6fde4e5bf099';
-import {p as periods} from './index-u8dOoKxG.js?v=6fde4e5bf099';
-import {u as useUi} from './ui-DORHdVle.js?v=6fde4e5bf099';
+import {e as h, g as ref, v as watch, G as onBeforeUnmount, D as api} from './index-DaX8qLrE.js?v=3958f3d7f4c6';
+import {createPricing, handlingFee} from './CheckoutAmounts.js?v=3958f3d7f4c6';
+import {b as useRouter, u as useRoute} from './vue-router-ChLwtTDG.js?v=3958f3d7f4c6';
+import {a as money} from './format-C2VUhkBf.js?v=3958f3d7f4c6';
+import {r as clean} from './richText-CVMzBGou.js?v=3958f3d7f4c6';
+import {p as periods} from './index-u8dOoKxG.js?v=3958f3d7f4c6';
+import {u as useUi} from './ui-DORHdVle.js?v=3958f3d7f4c6';
 
 const order = api.orderRequest;
 

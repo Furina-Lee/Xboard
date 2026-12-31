@@ -13,6 +13,7 @@ use App\Services\Plugin\HookManager;
 use App\Services\TrafficResetService;
 use App\Models\TrafficResetLog;
 use App\Support\TrafficAccounting;
+use App\Support\ModelWrite;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -276,7 +277,7 @@ class UserService
     public function assignPlan(User $user, Plan $plan, int $validityDays): User
     {
         $this->applyPlanAttributes($user, $plan, $validityDays);
-        $user->save();
+        ModelWrite::save($user, '分配套餐失败');
         return $user;
     }
 

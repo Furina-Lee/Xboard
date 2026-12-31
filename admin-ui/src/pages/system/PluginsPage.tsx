@@ -51,8 +51,8 @@ function PluginConfigDrawer({ plugin, onClose, onSaved }: { plugin: PluginInfo; 
       const result = action.kind === 'link'
         ? (window.location.assign(action.target), null)
         : action.method === 'GET'
-          ? await api.get<{ message?: string }>(action.target, { params: action.payload })
-          : await api.post<{ message?: string }>(action.target, action.payload ?? {});
+          ? await api.get<{ message?: string }>(action.target, { params: action.payload, action: true })
+          : await api.post<{ message?: string }>(action.target, action.payload ?? {}, { action: true });
       if (result) fb.success(result.message || `${action.label}已完成`);
     } catch (e) {
       fb.error(e);

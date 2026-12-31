@@ -54,20 +54,39 @@ class VpsAssetTest extends TestCase
         ];
     }
 
+    public function test_cancelled_asset_rows_are_reported_individually_and_the_import_continues(): void
+    {
+        [$one, $two] = $this->rows();
+        $first = $this->service()->save($one);
+        VpsAsset::saving(static fn (VpsAsset $row) => $row->name === 'Accepted');
+        $rows = [['region' => 'Changed'] + $one, $two, ['name' => 'Accepted'] + $two];
+        $this->assertSame(['updated', 'created', 'created'], array_column($this->service()->import($rows, true), 'result'));
+        $this->assertSame(['failed', 'failed', 'created'], array_column($this->service()->import($rows), 'result'));
+        $this->assertSame($one['region'], $first->refresh()->region);
+        $this->assertSame(2, VpsAsset::count());
+    }
+
     public function test_import_is_idempotent_and_updates_only_given_fields(): void
     {
-        $first = $this->service()->import($this->rows());
+        // The second expiry is a Unix timestamp. Import the exact same data twice.
+        $rows = $this->rows();
+        $first = $this->service()->import($rows);
         $this->assertSame(['created', 'created'], array_column($first, 'result'));
         $this->assertSame(2, VpsAsset::count());
 
-        $again = $this->service()->import($this->rows());
+        $again = $this->service()->import($rows);
         $this->assertSame(['unchanged', 'unchanged'], array_column($again, 'result'));
         $this->assertSame(2, VpsAsset::count());
 
         $hk = VpsAsset::where('name', '香港入口机')->first();
         $this->assertSame('USD', $hk->price_currency);
-        $this->assertSame(strtotime(date('Y-m-d', time() + 40 * 86400)), $hk->expires_at);
+        $this->assertSame(strtotime($rows[0]['expires_at']), $hk->expires_at);
         $this->assertTrue($hk->auto_renew);
+
+        $rows[1]['expires_at']++;
+        $changed = $this->service()->import($rows);
+        $this->assertSame(['unchanged', 'updated'], array_column($changed, 'result'));
+        $this->assertSame($rows[1]['expires_at'], VpsAsset::where('name', $rows[1]['name'])->firstOrFail()->expires_at);
 
         // 只给出要改的字段：其余保持不变
         $partial = $this->service()->import([['name' => '香港入口机', 'provider' => 'RakSmart', 'traffic_used_gb' => 900]]);

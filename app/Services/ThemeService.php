@@ -2,12 +2,14 @@
 
 namespace App\Services;
 
+use App\Support\DirectoryPublisher;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\View;
 use Illuminate\View\FileViewFinder;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Validation\ValidationException;
 use Exception;
 use ZipArchive;
 
@@ -228,44 +230,9 @@ class ThemeService
         }
     }
 
-    /** Stage next to the destination so a failed copy never replaces the working directory. */
     private function replaceDirectory(string $source, string $target, ?callable $finish = null): void
     {
-        $prefix = dirname($target) . '/.xb-' . bin2hex(random_bytes(12));
-        $stage = $prefix . '-stage';
-        $backup = $prefix . '-previous';
-        $moved = $installed = false;
-        try {
-            if (!File::copyDirectory($source, $stage) || !File::isFile($stage . '/dashboard.blade.php')) {
-                throw new \RuntimeException('Failed to copy theme files');
-            }
-            if (File::isDirectory($target)) {
-                if (!File::moveDirectory($target, $backup)) {
-                    throw new \RuntimeException('Failed to back up the current theme');
-                }
-                $moved = true;
-            }
-            if (!File::moveDirectory($stage, $target)) {
-                throw new \RuntimeException('Failed to publish theme files');
-            }
-            $installed = true;
-            if ($finish) {
-                $finish();
-            }
-        } catch (\Throwable $e) {
-            if (($installed && !File::moveDirectory($target, $stage))
-                || ($moved && !File::moveDirectory($backup, $target))) {
-                Log::error('Theme rollback requires manual recovery', ['target' => $target, 'backup' => $backup]);
-            }
-            throw $e;
-        } finally {
-            if (File::isDirectory($stage)) {
-                File::deleteDirectory($stage);
-            }
-        }
-        if ($moved) {
-            File::deleteDirectory($backup);
-        }
+        DirectoryPublisher::replace($source, $target, 'dashboard.blade.php', 'theme', $finish);
     }
 
     public function publishAssets(string $theme, bool $refresh = false): void
@@ -340,10 +307,8 @@ class ThemeService
                 throw new Exception('Theme not found');
             }
 
-            $this->cleanupThemeFiles($theme);
-            if (!File::deleteDirectory($themePath)) {
-                throw new Exception('Failed to delete theme files');
-            }
+            $this->cleanupThemeFiles($theme, true);
+            DirectoryPublisher::remove($themePath, 'Failed to delete theme files');
             admin_setting([self::SETTING_PREFIX . $theme => null]);
             return true;
 
@@ -418,6 +383,9 @@ class ThemeService
             $validConfig = collect($config)
                 ->only($validFields)
                 ->toArray();
+            if (!$validConfig) {
+                throw ValidationException::withMessages(['config' => '没有可保存的主题配置，请刷新页面后重试']);
+            }
 
             $currentConfig = $this->getConfig($theme) ?? [];
             $newConfig = array_merge($currentConfig, $validConfig);
@@ -449,12 +417,12 @@ class ThemeService
     /**
      * Clean up theme files including public directory
      */
-    public function cleanupThemeFiles(string $theme): void
+    public function cleanupThemeFiles(string $theme, bool $required = false): void
     {
         try {
             $publicThemePath = public_path('theme/' . $theme);
             if (File::exists($publicThemePath)) {
-                File::deleteDirectory($publicThemePath);
+                DirectoryPublisher::remove($publicThemePath, 'Failed to delete public theme files');
                 Log::info('Cleaned up public theme files', ['theme' => $theme, 'path' => $publicThemePath]);
             }
 
@@ -469,6 +437,9 @@ class ThemeService
                 'theme' => $theme,
                 'error' => $e->getMessage()
             ]);
+            if ($required) {
+                throw $e;
+            }
         }
     }
 

@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\User;
 use App\Models\Plan;
 use App\Models\TrafficResetLog;
+use App\Support\ModelWrite;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -56,7 +57,7 @@ class TrafficResetService
 
         $nextResetTime = $this->calculateNextResetTime($user);
         if ($scheduled && !$nextResetTime) {
-          $user->update(['next_reset_at' => null]);
+          ModelWrite::save($user->fill(['next_reset_at' => null]), '清除下次重置时间失败');
           return false;
         }
 
@@ -178,7 +179,7 @@ class TrafficResetService
    */
   private function recordResetLog(User $user, array $data): void
   {
-    TrafficResetLog::create([
+    $log = new TrafficResetLog([
       'user_id' => $user->id,
       'reset_type' => $data['reset_type'],
       'reset_time' => now(),
@@ -191,6 +192,7 @@ class TrafficResetService
       'trigger_source' => $data['trigger_source'],
       'metadata' => $data['metadata'] ?? null,
     ]);
+    ModelWrite::save($log, '流量重置记录保存失败');
   }
 
   /**
@@ -356,7 +358,7 @@ class TrafficResetService
     $nextResetTime = $this->calculateNextResetTime($user);
 
     if ($nextResetTime) {
-      $user->update(['next_reset_at' => $nextResetTime->timestamp]);
+      ModelWrite::save($user->fill(['next_reset_at' => $nextResetTime->timestamp]), '保存下次重置时间失败');
     }
   }
 

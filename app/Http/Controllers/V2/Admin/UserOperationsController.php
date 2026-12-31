@@ -7,6 +7,7 @@ use App\Models\Plan;
 use App\Models\User;
 use App\Services\TelegramRemindService;
 use App\Services\UserTimelineService;
+use App\Support\ModelWrite;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -141,7 +142,9 @@ final class UserOperationsController extends Controller
         $binding = hash('sha256', json_encode([$request->user()->id, $data, $ids, $plan?->group_id], JSON_THROW_ON_ERROR));
         if ($confirmation === null) {
             $nonce = bin2hex(random_bytes(32));
-            Cache::put('ops:preview:' . $nonce, $binding, 300);
+            if (!Cache::put('ops:preview:' . $nonce, $binding, 300)) {
+                return $this->fail([500, '无法保存操作预览，请稍后重试。']);
+            }
             return $this->success(['matched' => $matched, 'confirmation' => $nonce]);
         }
         $key = 'ops:preview:' . $confirmation;
@@ -156,6 +159,9 @@ final class UserOperationsController extends Controller
                 $updated += DB::transaction(function () use ($query, $batch, $action, $data, $plan, $now) {
                     $count = 0;
                     $users = (clone $query)->whereIntegerInRaw('id', $batch)->orderBy('id')->lockForUpdate()->get();
+                    if ($users->count() !== count($batch)) {
+                        throw new \RuntimeException('本批用户的匹配条件已变化');
+                    }
                     foreach ($users as $user) {
                         switch ($action) {
                             case 'extend':
@@ -173,7 +179,7 @@ final class UserOperationsController extends Controller
                                 break;
                         }
                         if ($user->isDirty()) {
-                            $user->saveOrFail();
+                            ModelWrite::save($user);
                             $count++;
                         }
                     }

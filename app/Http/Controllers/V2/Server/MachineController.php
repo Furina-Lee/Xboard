@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\ServerMachine;
 use App\Models\ServerMachineLoadHistory;
 use App\Services\ServerService;
+use App\Support\ModelWrite;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * machine controller
@@ -20,6 +22,10 @@ class MachineController extends Controller
     public function nodes(Request $request): JsonResponse
     {
         $machine = $this->authenticateMachine($request);
+
+        if (!$machine->forceFill(['last_seen_at' => now()->timestamp])->saveQuietly()) {
+            return response()->json(['data' => false, 'message' => 'Failed to update heartbeat'], 500);
+        }
 
         $nodes = ServerService::getMachineNodes($machine)
             ->map(fn($node) => [
@@ -87,7 +93,7 @@ class MachineController extends Controller
         $machine->forceFill([
             'load_status' => $loadStatus,
             'last_seen_at' => $recordedAt,
-        ])->save();
+        ]);
 
         $historyData = [
             'machine_id' => $machine->id,
@@ -104,7 +110,10 @@ class MachineController extends Controller
             $historyData['net_out_speed'] = (float) $netOutSpeed;
         }
 
-        ServerMachineLoadHistory::create($historyData);
+        DB::transaction(static function () use ($machine, $historyData) {
+            ModelWrite::save($machine, 'Failed to save machine status');
+            ModelWrite::save(new ServerMachineLoadHistory($historyData), 'Failed to save machine status history');
+        });
 
         // Time-based cleanup: keep 24h of data, runs on ~5% of requests
         if (random_int(1, 20) === 1) {
@@ -131,8 +140,6 @@ class MachineController extends Controller
         if (!$machine || !$machine->is_active) {
             abort(403, 'Machine not found or disabled');
         }
-
-        $machine->forceFill(['last_seen_at' => now()->timestamp])->saveQuietly();
 
         return $machine;
     }

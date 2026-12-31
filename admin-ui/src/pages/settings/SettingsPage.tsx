@@ -35,7 +35,7 @@ function normalize(section: SectionDef, patch: Values): Values {
     if (!(f.key in out)) continue;
     if (f.type === 'number' && out[f.key] !== '') out[f.key] = Number(out[f.key]);
     // 敏感字段没改（还是掩码）就不提交；后端对掩码本来也是保持原值
-    if (f.type === 'secret' && out[f.key] === SECRET_MASK) delete out[f.key];
+    if (f.type === 'secret' && (out[f.key] === SECRET_MASK || !String(out[f.key] ?? '').trim())) delete out[f.key];
   }
   return out;
 }
@@ -66,8 +66,10 @@ function MailTest() {
   const [log, setLog] = useState<any>(null);
   const send = async () => {
     setBusy(true);
+    setLog(null);
     try {
       const r = await api.post<{ data: any }>('/config/testSendMail');
+      if (!r.data || !Object.hasOwn(r.data, 'error')) throw new Error('邮件服务未确认发送，请检查发送日志');
       setLog(r.data);
       if (r.data?.error) fb.toast(`发送失败：${r.data.error}`, 'error');
       else fb.success('测试邮件已发送到当前管理员邮箱');
@@ -107,10 +109,12 @@ function TelegramWebhook() {
   const [result, setResult] = useState<{ webhook_url?: string; webhook_base_url?: string } | null>(null);
   const run = async () => {
     setBusy(true);
+    setResult(null);
     try {
       // 与旧后台一致：不带参数，后端用已保存的令牌和地址
       const r = await api.post<{ data: any }>('/config/setTelegramWebhook');
-      setResult(r.data ?? {});
+      if (r.data?.success !== true) throw new Error('未能确认 Webhook 设置，请核对后再操作');
+      setResult(r.data);
       fb.success('Webhook 设置成功');
     } catch (e) {
       fb.error(e);

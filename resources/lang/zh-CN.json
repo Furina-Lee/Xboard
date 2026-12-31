@@ -2,6 +2,7 @@
     "The user does not exist": "该用户不存在",
     "The old password is wrong": "旧密码有误",
     "Save failed": "保存失败",
+    "Session not found": "会话不存在或已移除",
     "Subscription plan does not exist": "订阅计划不存在",
     "Reset failed": "重置失败",
     "Invalid parameter": "参数错误",

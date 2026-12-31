@@ -7,6 +7,7 @@ use App\Models\Plugin;
 use App\Support\SecretFields;
 use App\Services\Plugin\PluginManager;
 use App\Services\Plugin\PluginConfigService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -151,16 +152,7 @@ class PluginController extends Controller
             'code' => 'required|string'
         ]);
 
-        try {
-            $this->pluginManager->install($request->input('code'));
-            return response()->json([
-                'message' => '插件安装成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件安装失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('插件安装', fn () => $this->pluginManager->install($request->input('code')));
     }
 
     /**
@@ -206,16 +198,7 @@ class PluginController extends Controller
             ], 400);
         }
 
-        try {
-            $this->pluginManager->uninstall($code);
-            return response()->json([
-                'message' => '插件卸载成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件卸载失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('插件卸载', fn () => $this->pluginManager->uninstall($code));
     }
 
     /**
@@ -226,16 +209,7 @@ class PluginController extends Controller
         $request->validate([
             'code' => 'required|string',
         ]);
-        try {
-            $this->pluginManager->update($request->input('code'));
-            return response()->json([
-                'message' => '插件升级成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件升级失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('插件升级', fn () => $this->pluginManager->update($request->input('code')));
     }
 
     /**
@@ -247,16 +221,7 @@ class PluginController extends Controller
             'code' => 'required|string'
         ]);
 
-        try {
-            $this->pluginManager->enable($request->input('code'));
-            return response()->json([
-                'message' => '插件启用成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件启用失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('插件启用', fn () => $this->pluginManager->enable($request->input('code')));
     }
 
     /**
@@ -268,11 +233,7 @@ class PluginController extends Controller
             'code' => 'required|string'
         ]);
 
-        $this->pluginManager->disable($request->input('code'));
-        return response()->json([
-            'message' => '插件禁用成功'
-        ]);
-
+        return $this->writeResult('插件禁用', fn () => $this->pluginManager->disable($request->input('code')));
     }
 
     /**
@@ -307,20 +268,7 @@ class PluginController extends Controller
             'config' => 'required|array'
         ]);
 
-        try {
-            $this->configService->updateConfig(
-                $request->input('code'),
-                $request->input('config')
-            );
-
-            return response()->json([
-                'message' => '配置更新成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '配置更新失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('配置更新', fn () => $this->configService->updateConfig($request->input('code'), $request->input('config')));
     }
 
     /**
@@ -342,16 +290,7 @@ class PluginController extends Controller
             'file.max' => '插件包大小不能超过10MB'
         ]);
 
-        try {
-            $this->pluginManager->upload($request->file('file'));
-            return response()->json([
-                'message' => '插件上传成功'
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件上传失败：' . $e->getMessage()
-            ], 400);
-        }
+        return $this->writeResult('插件上传', fn () => $this->pluginManager->upload($request->file('file')));
     }
 
     /**
@@ -372,15 +311,22 @@ class PluginController extends Controller
             ], 403);
         }
 
+        return $this->writeResult('插件删除', fn () => $this->pluginManager->delete($code));
+    }
+
+    private function writeResult(string $action, callable $write): JsonResponse
+    {
         try {
-            $this->pluginManager->delete($code);
-            return response()->json([
-                'message' => '插件删除成功'
-            ]);
+            if (!$write()) {
+                return $this->fail([500, $action . '失败，请刷新后核对状态']);
+            }
+        } catch (\PDOException $e) {
+            report($e);
+            return $this->fail([500, $action . '失败，请检查数据库和服务日志']);
         } catch (\Exception $e) {
-            return response()->json([
-                'message' => '插件删除失败：' . $e->getMessage()
-            ], 400);
+            return $this->fail([400, $action . '失败：' . $e->getMessage()]);
         }
+
+        return $this->success(true, [200, $action . '成功']);
     }
 }

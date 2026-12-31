@@ -2,7 +2,6 @@
 
 namespace App\Services\Auth;
 
-use App\Jobs\SendEmailJob;
 use App\Models\User;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -25,7 +24,8 @@ class MailLinkService
             return [false, [404, null]];
         }
 
-        if (Cache::get(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email))) {
+        $cooldown = CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email);
+        if (Cache::get($cooldown)) {
             return [false, [429, __('Sending frequently, please try again later')]];
         }
 
@@ -36,11 +36,9 @@ class MailLinkService
 
         $code = Helper::guid();
         $key = CacheKey::get('TEMP_TOKEN', $code);
-        Cache::put($key, $user->id, 300);
-        Cache::put(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email), time(), 60);
 
         $redirectUrl = '/#/login?verify=' . $code . '&redirect=' . ($redirect ? $redirect : 'dashboard');
-        $this->sendMailLinkEmail($user, url('/') . $redirectUrl);
+        $this->sendMailLinkEmail($user, url('/') . $redirectUrl, $key, $cooldown);
 
         return [true, true];
     }
@@ -52,9 +50,9 @@ class MailLinkService
      * @param string $link 登录链接
      * @return void
      */
-    private function sendMailLinkEmail(User $user, string $link): void
+    private function sendMailLinkEmail(User $user, string $link, string $key, string $cooldown): void
     {
-        SendEmailJob::dispatch([
+        VerificationMail::queue($key, $user->id, $cooldown, [
             'email' => $user->email,
             'subject' => __('Login to :name', [
                 'name' => admin_setting('app_name', 'XBoard')

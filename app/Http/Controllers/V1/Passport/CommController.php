@@ -4,10 +4,11 @@ namespace App\Http\Controllers\V1\Passport;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Passport\CommSendEmailVerify;
-use App\Jobs\SendEmailJob;
 use App\Models\InviteCode;
 use App\Models\User;
+use App\Services\Auth\VerificationMail;
 use App\Services\CaptchaService;
+use App\Support\ModelWrite;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -18,7 +19,7 @@ class CommController extends Controller
 
     public function sendEmailVerify(CommSendEmailVerify $request)
     {
-                // 验证人机验证码
+        // 验证人机验证码
         $captchaService = app(CaptchaService::class);
         [$captchaValid, $captchaError] = $captchaService->verify($request);
         if (!$captchaValid) {
@@ -38,13 +39,14 @@ class CommController extends Controller
             }
         }
 
-        if (Cache::get(CacheKey::get('LAST_SEND_EMAIL_VERIFY_TIMESTAMP', $email))) {
+        $cooldown = CacheKey::get('LAST_SEND_EMAIL_VERIFY_TIMESTAMP', $email);
+        if (Cache::get($cooldown)) {
             return $this->fail([400, __('Email verification code has been sent, please request again later')]);
         }
         $code = rand(100000, 999999);
         $subject = admin_setting('app_name', 'XBoard') . __('Email verification code');
 
-        SendEmailJob::dispatch([
+        VerificationMail::queue(CacheKey::get('EMAIL_VERIFY_CODE', $email), $code, $cooldown, [
             'email' => $email,
             'subject' => $subject,
             'template_name' => 'verify',
@@ -55,8 +57,6 @@ class CommController extends Controller
             ]
         ]);
 
-        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), $code, 300);
-        Cache::put(CacheKey::get('LAST_SEND_EMAIL_VERIFY_TIMESTAMP', $email), time(), 60);
         return $this->success(true);
     }
 
@@ -65,7 +65,7 @@ class CommController extends Controller
         $inviteCode = InviteCode::where('code', $request->input('invite_code'))->first();
         if ($inviteCode) {
             $inviteCode->pv = $inviteCode->pv + 1;
-            $inviteCode->save();
+            ModelWrite::save($inviteCode, __('Save failed'));
         }
 
         return $this->success(true);

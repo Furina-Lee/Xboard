@@ -3,7 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Artisan;
 
 class XboardRollback extends Command
 {
@@ -39,7 +39,8 @@ class XboardRollback extends Command
     public function handle()
     {
         $this->info('正在回滚数据库请稍等...');
-            \Artisan::call("migrate:rollback");
-            $this->info(\Artisan::output());
+        $status = Artisan::call('migrate:rollback');
+        $this->line(Artisan::output());
+        return $status;
     }
 }

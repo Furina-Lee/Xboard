@@ -4,6 +4,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -48,6 +50,16 @@ class Plugin extends Model
     protected $casts = [
         'is_enabled' => 'boolean',
     ];
+
+    protected static function booted(): void
+    {
+        $forgetConfig = static function (self $plugin): void {
+            $key = 'plugin_config_' . $plugin->code;
+            DB::afterCommit(static fn () => Cache::forget($key));
+        };
+        static::saved($forgetConfig);
+        static::deleted($forgetConfig);
+    }
 
     public function scopeByType(Builder $query, string $type): Builder
     {

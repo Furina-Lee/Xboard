@@ -59,7 +59,12 @@
       });
       if (result.status === 401) throw new Error('登录已过期，请重新登录。');
       const data = await result.json();
-      if (!result.ok) throw new Error(Object.values(data.errors || {}).flat()[0] || data.message || '操作失败');
+      if (!result.ok || !data || ['fail', 'failed', 'error', false].includes(data.status) || data.success === false || data.ok === false) {
+        throw new Error(Object.values(data?.errors || {}).flat()[0] || data?.message || '操作失败');
+      }
+      if (!Array.isArray(data.themes) || data.data === false || (action === '/select' && data.selected !== JSON.parse(body).id)) {
+        throw new Error(body ? '未能确认保存结果，请刷新后核对' : '无法读取主题列表');
+      }
       return data;
     }
 

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ModelWrite;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,8 @@ class SubscribeTemplate extends Model
 
     public static function setContent(string $name, ?string $content): void
     {
-        self::updateOrCreate(
+        ModelWrite::updateOrCreate(
+            self::class,
             ['name' => $name],
             ['content' => $content]
         );

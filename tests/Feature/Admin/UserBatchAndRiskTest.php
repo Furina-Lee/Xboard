@@ -51,6 +51,39 @@ class UserBatchAndRiskTest extends TestCase
         $this->postJson("$base/user/batchUpdate")->assertForbidden();
     }
 
+    public function test_cancelled_batch_member_is_not_counted_and_rolls_back_the_chunk(): void
+    {
+        $url = $this->login() . '/user/batchUpdate';
+        $first = $this->user();
+        $second = $this->user();
+        $params = [
+            'scope' => 'selected', 'user_ids' => [$first->id, $second->id],
+            'action' => 'add_traffic', 'traffic_gb' => 1,
+        ];
+        $params['confirmation'] = $this->postJson($url, $params)->assertOk()->json('data.confirmation');
+        User::updating(static fn (User $user) => $user->id !== $second->id);
+        $this->postJson($url, $params)->assertStatus(500)->assertJsonPath('status', 'fail')
+            ->assertJsonPath('message', '处理已中断，已确认更新 0 人。请核对结果后再操作。');
+        $this->assertSame(0, (int) $first->refresh()->transfer_enable);
+        $this->assertSame(0, (int) $second->refresh()->transfer_enable);
+        $this->postJson($url, $params)->assertStatus(409);
+    }
+
+    public function test_interrupted_second_batch_reports_only_the_first_committed_batch(): void
+    {
+        $url = $this->login() . '/user/batchUpdate';
+        $ids = User::withoutEvents(fn () => array_map(fn () => $this->user()->id, range(1, 202)));
+        $params = ['scope' => 'selected', 'user_ids' => $ids, 'action' => 'add_traffic', 'traffic_gb' => 1];
+        $params['confirmation'] = $this->postJson($url, $params)->assertOk()
+            ->assertJsonPath('data.matched', 202)->json('data.confirmation');
+        User::updating(static fn (User $user) => $user->id !== $ids[201]);
+        $this->postJson($url, $params)->assertStatus(500)->assertJsonPath('status', 'fail')
+            ->assertJsonPath('message', '处理已中断，已确认更新 200 人。请核对结果后再操作。');
+        $this->assertSame(200, User::whereIn('id', $ids)->where('transfer_enable', 1073741824)->count());
+        $this->assertSame(2, User::whereIn('id', array_slice($ids, 200))->where('transfer_enable', 0)->count());
+        $this->postJson($url, $params)->assertStatus(409);
+    }
+
     public function test_batch_binds_scope_and_amount_to_an_idempotent_confirmation(): void
     {
         $base = $this->login();

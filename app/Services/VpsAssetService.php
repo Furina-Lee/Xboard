@@ -4,8 +4,10 @@ namespace App\Services;
 
 use App\Models\VpsAsset;
 use App\Support\AuditLogRedactor;
+use App\Support\ModelWrite;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -202,7 +204,7 @@ class VpsAssetService
             }
         }
         $asset->fill($validated + $this->defaults($asset));
-        $asset->save();
+        ModelWrite::save($asset, '保存 VPS 资产失败');
         self::forgetAlertCache();
         return $asset;
     }
@@ -244,21 +246,18 @@ class VpsAssetService
                 $results[] = $this->result($index, $name, $provider, 'failed', $existing?->id, collect($e->errors())->flatten()->implode('；'), $warnings);
                 continue;
             }
-            if ($existing) {
-                $existing->fill($validated);
-                $changed = $existing->isDirty();
-                if (!$dryRun && $changed) {
-                    $existing->save();
+            $asset = $existing ?? new VpsAsset();
+            $asset->fill($existing ? $validated : $validated + $this->defaults($asset));
+            $result = $existing ? ($asset->isDirty() ? 'updated' : 'unchanged') : 'created';
+            if (!$dryRun && $result !== 'unchanged') {
+                try {
+                    DB::transaction(static fn () => ModelWrite::save($asset));
+                } catch (\Exception $e) {
+                    $results[] = $this->result($index, $name, $provider, 'failed', $existing?->id, '保存 VPS 资产失败', $warnings);
+                    continue;
                 }
-                $results[] = $this->result($index, $name, $provider, $changed ? 'updated' : 'unchanged', $existing->id, '', $warnings);
-                continue;
             }
-            $asset = new VpsAsset();
-            $asset->fill($validated + $this->defaults($asset));
-            if (!$dryRun) {
-                $asset->save();
-            }
-            $results[] = $this->result($index, $name, $provider, 'created', $dryRun ? null : $asset->id, '', $warnings);
+            $results[] = $this->result($index, $name, $provider, $result, $asset->id, '', $warnings);
         }
         if (!$dryRun) {
             self::forgetAlertCache();

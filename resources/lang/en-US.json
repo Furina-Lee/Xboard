@@ -36,6 +36,7 @@
     "Registration has closed": "Registration has closed",
     "Reset failed": "Reset failed",
     "Save failed": "Save failed",
+    "Session not found": "Session not found or already removed",
     "Subscription has expired or no active subscription, unable to purchase Data Reset Package": "Subscription has expired or no active subscription, unable to purchase Data Reset Package",
     "Subscription plan does not exist": "Subscription plan does not exist",
     "The coupon code cannot be used for this subscription": "The coupon code cannot be used for this subscription",

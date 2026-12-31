@@ -16,8 +16,7 @@ class MigrateFromV2b extends Command
     {
         $version = $this->argument('version');
         if($version === 'config'){
-            $this->MigrateV2ConfigToV2Settings();
-            return;
+            return $this->MigrateV2ConfigToV2Settings();
         }
 
         // Define your SQL commands based on versions
@@ -135,35 +134,44 @@ class MigrateFromV2b extends Command
             try {
                 foreach ($sqlCommands[$version] as $sqlCommand) {
                     // Execute SQL command
-                    DB::statement($sqlCommand);
+                    if (!DB::statement($sqlCommand)) {
+                        throw new \RuntimeException('数据库差异矫正失败');
+                    }
                 }
                 
                 $this->info('1️⃣、数据库差异矫正成功');
 
                 // 初始化数据库迁移
-                $this->call('db:seed', ['--class' => 'OriginV2bMigrationsTableSeeder']);
+                if ($this->call('db:seed', ['--class' => 'OriginV2bMigrationsTableSeeder']) !== self::SUCCESS) {
+                    throw new \RuntimeException('数据库迁移记录初始化失败');
+                }
                 $this->info('2️⃣、数据库迁移记录初始化成功');
 
-                $this->call('xboard:update');
+                if ($this->call('xboard:update') !== self::SUCCESS) {
+                    throw new \RuntimeException('Xboard 更新失败');
+                }
                 $this->info('3️⃣、更新成功');
 
                 $this->info("🎉：成功从 $version 迁移到Xboard");
+                return self::SUCCESS;
             } catch (\Exception $e) {
-                // An error occurred, rollback the transaction
-                $this->error('迁移失败'. $e->getMessage() );
+                $this->error('迁移中断，请核对已完成的步骤。' . $e->getMessage());
+                return self::FAILURE;
             }
-
-
         } else {
             $this->error("你所输入的版本未找到");
+            return self::FAILURE;
         }
     }
 
-    public function MigrateV2ConfigToV2Settings()
+    public function MigrateV2ConfigToV2Settings(): int
     {
-        Artisan::call('config:clear');
+        if (Artisan::call('config:clear') !== self::SUCCESS) {
+            $this->error('配置缓存清理失败，未迁移。');
+            return self::FAILURE;
+        }
         $configValue = config('v2board') ?? [];
-
+        $pending = [];
         foreach ($configValue as $k => $v) {
             // 检查记录是否已存在
             $existingSetting = Setting::where('name', $k)->first();
@@ -173,14 +181,26 @@ class MigrateFromV2b extends Command
                 $this->warn("配置 {$k} 在数据库已经存在， 忽略");
                 continue;
             }
-            Setting::create([
-                'name' => $k,
-                'value' => is_array($v)? json_encode($v) : $v,
-            ]);
+            $pending[$k] = $v;
+        }
+        try {
+            if ($pending) {
+                DB::transaction(static fn () => admin_setting($pending));
+            }
+        } catch (\Throwable $error) {
+            report($error);
+            $this->error('配置保存失败，本次配置导入已回滚。');
+            return self::FAILURE;
+        }
+        foreach (array_keys($pending) as $k) {
             $this->info("配置 {$k} 迁移成功");
         }
-        Artisan::call('config:cache');
+        if (Artisan::call('config:cache') !== self::SUCCESS) {
+            $this->error('配置已写入，但配置缓存生成失败。');
+            return self::FAILURE;
+        }
 
         $this->info('所有配置迁移完成');
+        return self::SUCCESS;
     }
 }

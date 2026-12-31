@@ -36,6 +36,7 @@
     "Registration has closed": "Регистрация закрыта",
     "Reset failed": "Ошибка сброса",
     "Save failed": "Ошибка сохранения",
+    "Session not found": "Сеанс не найден или уже удалён",
     "Subscription has expired or no active subscription, unable to purchase Data Reset Package": "Подписка истекла или нет активной подписки, невозможно приобрести пакет сброса данных",
     "Subscription plan does not exist": "Тарифный план не существует",
     "The coupon code cannot be used for this subscription": "Код купона не может быть использован для этой подписки",

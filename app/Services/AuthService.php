@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\ApiException;
 use App\Models\User;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
@@ -23,6 +24,9 @@ class AuthService
             ['*'], // abilities
             now()->addYear() // expiration
         );
+        if (!$token->accessToken->exists) {
+            throw new ApiException(__('Save failed'), 500);
+        }
 
         // Format token: remove ID prefix and add Bearer
         $tokenParts = explode('|', $token->plainTextToken);
@@ -42,8 +46,7 @@ class AuthService
 
     public function removeSession(string $sessionId): bool
     {
-        $this->user->tokens()->where('id', $sessionId)->delete();
-        return true;
+        return $this->user->tokens()->where('id', $sessionId)->delete() === 1;
     }
 
     public function removeAllSessions(): bool

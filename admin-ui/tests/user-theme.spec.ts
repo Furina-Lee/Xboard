@@ -59,6 +59,20 @@ async function open(page: Page, route: string, overrides: Routes = {}, theme = '
 }
 
 for (const theme of ['Mira', 'Achen']) {
+  test(theme + ' 开启周期返回 HTTP 200 但业务失败时不提示成功也不刷新套餐 @mobile', async ({ page }) => {
+    const calls = await open(page, '/dashboard', {
+      '/user/newPeriod': () => ({ data: false, message: '操作成功' }),
+    }, theme);
+    const action = page.locator('.subscription-card').getByRole('button', { name: '提前开启流量周期' });
+    await action.click();
+    await page.getByRole('dialog').getByText('确定', { exact: true }).click();
+    await expect(page.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+    await expect(page.getByText('提前开启流量周期成功')).toHaveCount(0);
+    await expect(action).toBeEnabled();
+    expect(calls.filter(c => c.path === '/user/newPeriod')).toHaveLength(1);
+    expect(calls.filter(c => c.path === '/user/getSubscribe')).toHaveLength(1);
+  });
+
   test(theme + ' 用完流量后只允许确认一次，刷新套餐后收起按钮 @mobile', async ({ page }) => {
     let renewed = false;
     let finish!: () => void;
@@ -292,17 +306,20 @@ test('佣金明细临时失败仍能使用邀请码', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('提醒设置提交失败时恢复原选项，成功后切页不会回退', async ({ page }) => {
-  let save = false;
+test('提醒设置提交失败时恢复原选项，成功后切页不会回退 @mobile', async ({ page }) => {
+  let attempt = 0;
   await open(page, '/profile', {
     '/user/info': () => ({ data: { ...initial['/user/info'], remind_expire: 0, remind_traffic: 0 } }),
-    '/user/update': () => save ? { data: true } : { status: 400, message: '暂时无法修改提醒' },
+    '/user/update': () => ++attempt === 1 ? { status: 400, message: '暂时无法修改提醒' } : { data: attempt > 2 },
   });
   const first = page.locator('input[type="checkbox"]').first();
   await first.evaluate((el: HTMLInputElement) => el.click());
   await expect(page.getByText('暂时无法修改提醒')).toBeVisible();
   await expect(first).not.toBeChecked();
-  save = true;
+  await first.evaluate((el: HTMLInputElement) => el.click());
+  await expect(page.getByText('未能确认保存结果，请刷新后核对')).toBeVisible();
+  await expect(page.getByText('通知设置已保存')).toHaveCount(0);
+  await expect(first).not.toBeChecked();
   await first.evaluate((el: HTMLInputElement) => el.click());
   await expect(page.getByText('通知设置已保存')).toBeVisible();
   await page.goto('https://panel.test/#/dashboard');

@@ -2,6 +2,7 @@
     "The user does not exist": "該用戶不存在",
     "The old password is wrong": "舊密碼有誤",
     "Save failed": "保存失敗",
+    "Session not found": "工作階段不存在或已移除",
     "Subscription plan does not exist": "訂閱計劃不存在",
     "Reset failed": "重置失敗",
     "Invalid parameter": "參數錯誤",

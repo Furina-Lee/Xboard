@@ -6,8 +6,10 @@ use App\Exceptions\ApiException;
 use App\Jobs\NodeUserSyncJob;
 use App\Models\GiftCardCode;
 use App\Models\GiftCardTemplate;
+use App\Models\GiftCardUsage;
 use App\Models\Plan;
 use App\Models\Server;
+use App\Models\TrafficResetLog;
 use App\Models\User;
 use App\Services\GiftCardService;
 use App\Services\TrafficResetService;
@@ -68,6 +70,25 @@ class GiftCardFulfillmentTest extends TestCase
         $this->assertSame($plan->id, $user->plan_id);
         $this->assertGreaterThanOrEqual($before + 20 * 86400, $user->expired_at);
         $this->assertSame(0, (int) $user->u + (int) $user->d);
+    }
+
+    public function test_cancelled_usage_record_rolls_back_redemption_and_balance(): void
+    {
+        $user = $this->user();
+        $gift = $this->gift(GiftCardTemplate::TYPE_GENERAL, ['balance' => 125]);
+        GiftCardUsage::creating(static fn () => false);
+        $this->assertRejectedWithoutUsage($gift->setUser($user));
+        $this->assertSame(0, (int) $user->refresh()->balance);
+    }
+
+    public function test_cancelled_reset_record_rolls_back_plan_traffic_and_code(): void
+    {
+        $user = $this->user();
+        $gift = $this->gift(GiftCardTemplate::TYPE_PLAN, ['plan_id' => $this->plan()->id, 'plan_validity_days' => 10]);
+        TrafficResetLog::creating(static fn () => false);
+        $this->assertRejectedWithoutUsage($gift->setUser($user));
+        $this->assertNull($user->refresh()->plan_id);
+        $this->assertSame(40, (int) $user->u + (int) $user->d);
     }
 
     public function test_deleted_plan_does_not_consume_the_code(): void

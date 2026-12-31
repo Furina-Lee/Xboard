@@ -133,7 +133,9 @@ class TicketController extends Controller
         try {
             $ticket = Ticket::findOrFail($request->input('id'));
             $ticket->status = Ticket::STATUS_CLOSED;
-            $ticket->save();
+            if (!$ticket->save()) {
+                return $this->fail([500101, '关闭失败']);
+            }
             return $this->success(true);
         } catch (ModelNotFoundException $e) {
             return $this->fail([400202, '工单不存在']);

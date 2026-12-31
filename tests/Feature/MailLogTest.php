@@ -27,7 +27,7 @@ final class MailLogTest extends TestCase
 
     public function test_successful_delivery_logs_only_message_metadata(): void
     {
-        Mail::shouldReceive('send')->once();
+        Mail::shouldReceive('send')->once()->andReturn(\Mockery::mock(\Illuminate\Mail\SentMessage::class));
 
         $log = MailService::sendEmail(self::MESSAGE);
 

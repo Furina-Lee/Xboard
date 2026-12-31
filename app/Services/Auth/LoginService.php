@@ -2,6 +2,7 @@
 
 namespace App\Services\Auth;
 
+use App\Exceptions\ApiException;
 use App\Models\User;
 use App\Services\Plugin\HookManager;
 use App\Utils\CacheKey;
@@ -72,7 +73,9 @@ class LoginService
 
         // 更新最后登录时间
         $user->last_login_at = time();
-        $user->save();
+        if (!$user->save()) {
+            return [false, [500, __('Save failed')]];
+        }
 
         HookManager::call('user.login.after', $user);
         return [true, $user];
@@ -155,7 +158,9 @@ class LoginService
         $code = Helper::guid();
         $key = CacheKey::get('TEMP_TOKEN', $code);
 
-        Cache::put($key, $user->id, 60);
+        if (!Cache::put($key, $user->id, 60)) {
+            throw new ApiException(__('Save failed'), 503);
+        }
 
         $redirect = $redirect ?: 'dashboard';
         $loginRedirect = '/#/login?verify=' . $code . '&redirect=' . rawurlencode($redirect);

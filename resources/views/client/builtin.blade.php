@@ -22,7 +22,7 @@
     #theme-startup [hidden] { display:none }
     #theme-startup ~ #app { visibility:hidden }
   </style>
-  <link id="theme-style" rel="stylesheet" fetchpriority="high" data-href="{{ $assetPath }}/app.css?v=6fde4e5bf099-{{ $version }}" />
+  <link id="theme-style" rel="stylesheet" fetchpriority="high" data-href="{{ $assetPath }}/app.css?v=3958f3d7f4c6-{{ $version }}" />
 </head>
 <body>
 <div id="theme-startup" role="status" aria-live="polite" data-no-translate>
@@ -108,7 +108,7 @@
     }, { once: true });
   })();
 </script>
-<script type="module" src="{{ $assetPath }}/app.js?v=6fde4e5bf099-{{ $userTheme }}-{{ $version }}" onerror="window.dispatchEvent(new Event('theme:failed'))"></script>
+<script type="module" src="{{ $assetPath }}/app.js?v=3958f3d7f4c6-{{ $userTheme }}-{{ $version }}" onerror="window.dispatchEvent(new Event('theme:failed'))"></script>
 {!! $theme_config['custom_html'] ?? '' !!}
 </body>
 </html>

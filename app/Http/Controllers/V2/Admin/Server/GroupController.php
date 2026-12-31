@@ -7,6 +7,7 @@ use App\Models\Plan;
 use App\Models\Server;
 use App\Models\ServerGroup;
 use App\Models\User;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 
@@ -47,7 +48,8 @@ class GroupController extends Controller
         }
 
         $serverGroup->name = $request->input('name');
-        return $this->success($serverGroup->save());
+        ModelWrite::save($serverGroup);
+        return $this->success(true);
     }
 
     public function drop(Request $request)
@@ -68,6 +70,7 @@ class GroupController extends Controller
         if (User::where('group_id', $groupId)->exists()) {
             return $this->fail([400, '该组已被用户所使用，无法删除']);
         }
-        return $this->success($serverGroup->delete());
+        ModelWrite::delete($serverGroup);
+        return $this->success(true);
     }
 }

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V2\Admin\Server;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\ServerRoute;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -52,7 +53,7 @@ class RouteController extends Controller
                 if (!$route) {
                     return $this->fail([404, '路由已删除或不存在']);
                 }
-                $route->update($params);
+                ModelWrite::save($route->fill($params));
                 return $this->success(true);
             } catch (\Exception $e) {
                 Log::error($e);
@@ -60,7 +61,7 @@ class RouteController extends Controller
             }
         }
         try{
-            ServerRoute::create($params);
+            ModelWrite::save(new ServerRoute($params), '创建失败');
             return $this->success(true);
         }catch(\Exception $e){
             Log::error($e);

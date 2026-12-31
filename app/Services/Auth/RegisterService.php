@@ -168,6 +168,7 @@ class RegisterService
         if (filter_var($request->ip(), FILTER_VALIDATE_IP)) {
             $user->register_ip = $request->ip();
         }
+        $user->last_login_at = time();
 
         // Commit the invitation and user together. A failed insert must be
         // rolled back before checking the existing account on PostgreSQL.
@@ -194,10 +195,6 @@ class RegisterService
         if ((int) admin_setting('email_verify', 0)) {
             Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $email));
         }
-
-        // 更新最近登录时间
-        $user->last_login_at = time();
-        $user->save();
 
         // 更新IP注册计数
         if ((int) admin_setting('register_limit_by_ip_enable', 0)) {

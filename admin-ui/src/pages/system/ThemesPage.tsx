@@ -86,12 +86,16 @@ function LegacyThemes() {
     setBusy(true);
     try {
       if (typeof input === 'string') {
-        setData(await api.post<AdminThemes>('/admin-theme/select', { id: input }));
+        const saved = await api.post<AdminThemes>('/admin-theme/select', { id: input });
+        if (saved.selected !== input || !saved.themes?.includes(input)) throw new Error('未能确认保存结果，请刷新后核对');
+        setData(saved);
         fb.success('旧版后台主题已生效');
       } else {
         const form = new FormData();
         form.append('theme', input);
-        setData(await api.post<AdminThemes>('/admin-theme/upload', form));
+        const saved = await api.post<AdminThemes>('/admin-theme/upload', form);
+        if (!Array.isArray(saved.themes) || !saved.themes.includes(saved.selected)) throw new Error('未能确认主题上传结果，请刷新后核对');
+        setData(saved);
         fb.success('主题已上传');
       }
     } catch (e) {

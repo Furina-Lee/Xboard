@@ -213,8 +213,11 @@
         if (res.status === 404) throw Error('找不到功能接口，请检查后台和接口是否为同一版本。');
         const payload = await res.json().catch(() => null);
         if (!payload) throw Error('接口未返回有效数据（HTTP ' + res.status + '），请检查反向代理和服务状态。');
-        if (!res.ok || payload.status === 'fail') {
+        if (!res.ok || ['fail', 'failed', 'error', false].includes(payload.status) || payload.success === false || payload.ok === false) {
           throw Error(Object.values(payload.errors || {}).flat()[0] || payload.message || '操作失败（HTTP ' + res.status + '）');
+        }
+        if (body && (payload.data === false || payload.data == null || payload.data?.success === false || payload.data?.ok === false)) {
+          throw Error('未能确认保存结果，请刷新后核对');
         }
         return payload.data;
       } catch (err) {
@@ -589,6 +592,9 @@
           info.replaceChildren(el('strong','', '将修改 '+result.matched+' 人'),hint('请核对范围和参数。预览有效期为 5 分钟。'));
           submit.textContent=confirmation?'确认修改 '+result.matched+' 人':'重新预览';
           return false;
+        }
+        if (!Number.isInteger(result.updated) || !Number.isInteger(result.matched) || result.updated < 0 || result.updated > result.matched) {
+          throw Error('无法确认实际更新人数，请刷新后核对，避免重复执行');
         }
         this.notice('已更新 '+result.updated+' 人');
       });

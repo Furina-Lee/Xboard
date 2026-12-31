@@ -12,6 +12,7 @@ use App\Models\Plan;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\AdminSortService;
+use App\Support\ModelWrite;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -111,17 +112,21 @@ class PlanController extends Controller
                     return $this->fail([400201, '仍有可兑换此套餐的礼品卡，请先处理相关兑换码']);
                 }
             }
-            return $this->success($plan->delete());
+            ModelWrite::delete($plan);
+            return $this->success(true);
         });
     }
 
     public function update(Request $request)
     {
-        $updateData = $request->only([
-            'show',
-            'renew',
-            'sell'
+        $updateData = $request->validate([
+            'show' => 'sometimes|boolean',
+            'renew' => 'sometimes|boolean',
+            'sell' => 'sometimes|boolean',
         ]);
+        if (!$updateData) {
+            return $this->fail([422, '没有可更新的套餐字段']);
+        }
 
         $plan = Plan::find($request->input('id'));
         if (!$plan) {
@@ -129,7 +134,7 @@ class PlanController extends Controller
         }
 
         try {
-            $plan->update($updateData);
+            ModelWrite::save($plan->fill($updateData));
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '保存失败']);

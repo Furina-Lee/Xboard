@@ -1,4 +1,4 @@
-import {language} from './BrowserStorage.js?v=6fde4e5bf099';
+import {language} from './BrowserStorage.js?v=3958f3d7f4c6';
 
 export let symbol = '¥';
 export function setCurrency(value) {

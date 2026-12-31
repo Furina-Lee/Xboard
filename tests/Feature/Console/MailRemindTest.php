@@ -75,6 +75,7 @@ class MailRemindTest extends TestCase
         $links = [];
         Mail::shouldReceive('send')->times(3)->andReturnUsing(function ($view, $values) use (&$links) {
             $links[] = $values['url'];
+            return \Mockery::mock(\Illuminate\Mail\SentMessage::class);
         });
         admin_setting(['app_url' => '']);
         config(['app.url' => 'http://localhost']);

@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\Mail;
 
 class MailService
 {
+    public const NOT_SENT = '邮件发送已取消或邮件服务未确认发送';
+
     // Render {{key}} / {{key|default}} placeholders.
     private static function renderPlaceholders(string $template, array $vars): string
     {
@@ -323,13 +325,13 @@ class MailService
                 $renderedContent = self::renderPlaceholders($dbTemplate->content, $renderVars);
                 $subject = $renderedSubject ?: $subject;
 
-                $mailer->html($renderedContent, function ($message) use ($email, $subject) {
+                $sent = $mailer->html($renderedContent, function ($message) use ($email, $subject) {
                     $message->to($email)->subject($subject);
                 });
                 $params['template_name'] = 'db:' . $templateName;
             } else {
                 $params['template_name'] = 'mail.default.' . $templateName;
-                $mailer->send(
+                $sent = $mailer->send(
                     $params['template_name'],
                     $params['template_value'],
                     function ($message) use ($email, $subject) {
@@ -337,7 +339,8 @@ class MailService
                     }
                 );
             }
-            $error = null;
+            // Laravel returns null when a MessageSending listener vetoes delivery.
+            $error = $sent ? null : self::NOT_SENT;
         } catch (\Exception $e) {
             Log::error($e);
             $error = $e->getMessage();
@@ -348,7 +351,10 @@ class MailService
             'template_name' => $params['template_name'],
             'error' => $error,
         ];
-        MailLog::create($log);
+        if (!MailLog::create($log)->exists) {
+            // A log veto must not cause a delivered message to be sent twice.
+            Log::warning('Mail delivery log was not saved', ['template' => $log['template_name']]);
+        }
         return $log;
     }
 

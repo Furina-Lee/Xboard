@@ -195,7 +195,7 @@ class UpdateService
         }
 
         // Check for update lock
-        if (Cache::get(self::CACHE_UPDATE_LOCK)) {
+        if (!Cache::add(self::CACHE_UPDATE_LOCK, true, now()->addMinutes(30))) {
             return [
                 'success' => false,
                 'message' => __('update.process_running')
@@ -203,9 +203,6 @@ class UpdateService
         }
 
         try {
-            // Set update lock
-            Cache::put(self::CACHE_UPDATE_LOCK, true, now()->addMinutes(30));
-
             // 1. Backup database
             $this->backupDatabase();
 
@@ -307,14 +304,18 @@ class UpdateService
     {
         try {
             // Use existing backup command
-            Process::run('php artisan backup:database');
-            
-            if (!Process::result()->successful()) {
-                throw new \Exception(__('update.backup_failed', ['error' => Process::result()->errorOutput()]));
-            }
+            $this->runRequired('php artisan backup:database');
         } catch (\Exception $e) {
             Log::error('Database backup failed: ' . $e->getMessage());
             throw $e;
+        }
+    }
+
+    private function runRequired(string $command): void
+    {
+        $result = Process::run($command);
+        if ($result->failed()) {
+            throw new \RuntimeException("{$command} 执行失败，退出码 " . $result->exitCode());
         }
     }
 
@@ -322,11 +323,11 @@ class UpdateService
     {
         try {
             // Pull latest code
-            Process::run('git fetch origin master');
-            Process::run('git reset --hard origin/master');
+            $this->runRequired('git fetch origin master');
+            $this->runRequired('git reset --hard origin/master');
 
             // Update dependencies
-            Process::run('composer install --no-dev --optimize-autoloader');
+            $this->runRequired('composer install --no-dev --optimize-autoloader');
 
             // Update version cache after pulling new code
             $this->updateVersionCache();
@@ -343,7 +344,7 @@ class UpdateService
     protected function runMigrations(): void
     {
         try {
-            Process::run('php artisan migrate --force');
+            $this->runRequired('php artisan migrate --force');
         } catch (\Exception $e) {
             Log::error('Migration failed: ' . $e->getMessage());
             throw new \Exception(__('update.migration_failed', ['error' => $e->getMessage()]));
@@ -361,7 +362,7 @@ class UpdateService
             ];
 
             foreach ($commands as $command) {
-                Process::run($command);
+                $this->runRequired($command);
             }
         } catch (\Exception $e) {
             Log::error('Cache clearing failed: ' . $e->getMessage());
@@ -374,7 +375,10 @@ class UpdateService
         try {
             // Create update flag file for external script to detect and restart container
             $flagFile = storage_path('update_pending');
-            File::put($flagFile, date('Y-m-d H:i:s'));
+            $timestamp = date('Y-m-d H:i:s');
+            if (File::put($flagFile, $timestamp) !== strlen($timestamp)) {
+                throw new \RuntimeException('更新标记文件写入不完整');
+            }
         } catch (\Exception $e) {
             Log::error('Failed to create update flag: ' . $e->getMessage());
             throw new \Exception(__('update.flag_create_failed', ['error' => $e->getMessage()]));
@@ -400,13 +404,14 @@ class UpdateService
                 Log::info('Restarting Octane server after update...');
                 // Update version cache before restart
                 $this->updateVersionCache();
-                Process::run('php artisan octane:stop');
-                Log::info('Octane server restarted successfully.');
+                $this->runRequired('php artisan octane:stop');
+                Log::info('Octane stop requested. Restart depends on the process manager.');
             } else {
                 Log::info('Octane is not running, skipping restart.');
             }
         } catch (\Exception $e) {
             Log::error('Failed to restart Octane server: ' . $e->getMessage());
+            throw $e;
             // Non-fatal error, don't throw exception
         }
     }

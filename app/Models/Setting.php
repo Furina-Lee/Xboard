@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\ModelWrite;
 use Illuminate\Database\Eloquent\Model;
 
 class Setting extends Model
@@ -58,9 +59,10 @@ class Setting extends Model
      */
     public static function createOrUpdate(string $name, $value): self
     {
-        $processedValue = is_array($value) ? json_encode($value) : $value;
+        $processedValue = is_array($value) ? json_encode($value, JSON_THROW_ON_ERROR) : $value;
         
-        return self::updateOrCreate(
+        return ModelWrite::updateOrCreate(
+            self::class,
             ['name' => $name],
             ['value' => $processedValue]
         );

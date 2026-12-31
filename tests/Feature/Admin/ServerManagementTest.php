@@ -42,6 +42,76 @@ class ServerManagementTest extends TestCase
         ]));
     }
 
+    public function test_single_node_edit_rejects_an_empty_patch_but_accepts_explicit_unbinding(): void
+    {
+        $node = $this->node(3);
+        $this->postJson("$this->url/manage/update", ['id' => $node->id])->assertUnprocessable();
+        $this->postJson("$this->url/manage/update", ['id' => $node->id, 'machine_id' => null])->assertOk();
+        $this->assertNull($node->refresh()->machine_id);
+    }
+
+    public function test_failed_machine_save_never_returns_an_install_command_or_an_unsaved_token(): void
+    {
+        $machine = ServerMachine::create(['name' => 'Original', 'token' => 'old-token', 'is_active' => true]);
+        ServerMachine::saving(static fn () => false);
+        foreach ([
+            ['save', ['name' => 'New']],
+            ['save', ['name' => 'Edited', 'id' => $machine->id]],
+            ['resetToken', ['id' => $machine->id]],
+        ] as [$path, $payload]) {
+            $this->postJson("$this->url/machine/$path", $payload)
+                ->assertStatus(500)->assertJsonPath('status', 'fail')->assertJsonPath('data', null);
+        }
+        $this->assertSame(1, ServerMachine::count());
+        $this->assertSame('Original', $machine->refresh()->name);
+        $this->assertSame('old-token', $machine->token);
+    }
+
+    public function test_machine_delete_cancellation_keeps_the_nodes_bound_and_silent(): void
+    {
+        $machine = ServerMachine::create(['name' => 'Host', 'token' => 'old-token', 'is_active' => true]);
+        $node = $this->node(1, ['machine_id' => $machine->id]);
+        Redis::shouldReceive('publish')->never();
+        ServerMachine::deleting(static fn () => false);
+        $this->postJson("$this->url/machine/drop", ['id' => $machine->id])
+            ->assertStatus(500)->assertJsonPath('status', 'fail');
+        $this->assertSame($machine->id, $node->refresh()->machine_id);
+        $this->assertNotNull($machine->fresh());
+    }
+
+    public function test_cancelled_copy_and_reset_do_not_report_success(): void
+    {
+        $server = $this->node(1, ['u' => 100, 'd' => 200]);
+        Server::saving(static fn () => false);
+        foreach (['copy', 'resetTraffic'] as $path) {
+            $this->postJson("$this->url/manage/$path", ['id' => $server->id])
+                ->assertStatus(500)->assertJsonPath('status', 'fail');
+        }
+        $this->assertSame(1, Server::count());
+        $this->assertSame(100, (int) $server->refresh()->u);
+        $this->assertSame(200, (int) $server->d);
+    }
+
+    public function test_failed_group_and_route_edits_do_not_return_success(): void
+    {
+        $group = new ServerGroup();
+        $group->name = 'Group';
+        $group->save();
+        $route = ServerRoute::create(['remarks' => 'Old', 'match' => ['example.test'], 'action' => 'direct']);
+        ServerGroup::saving(static fn () => false);
+        ServerGroup::deleting(static fn () => false);
+        ServerRoute::updating(static fn () => false);
+        foreach ([
+            'group/save' => ['id' => $group->id, 'name' => 'Changed'],
+            'group/drop' => ['id' => $group->id],
+            'route/save' => ['id' => $route->id, 'remarks' => 'Changed', 'action' => 'block', 'match' => ['example.test']],
+        ] as $path => $payload) {
+            $this->postJson("$this->url/$path", $payload)->assertStatus(500)->assertJsonPath('status', 'fail');
+        }
+        $this->assertSame('Group', $group->refresh()->name);
+        $this->assertSame('Old', $route->refresh()->remarks);
+    }
+
     public function test_moving_nodes_updates_both_machines_and_bulk_deleting_publishes_once_after_commit(): void
     {
         $old = ServerMachine::create(['name' => 'Old', 'token' => 'old-machine', 'is_active' => true]);
@@ -224,14 +294,17 @@ class ServerManagementTest extends TestCase
 
     public function test_group_counts_and_node_lists_do_not_query_per_row(): void
     {
+        // A rolled-back insert can still advance AUTO_INCREMENT on MariaDB.
+        $groupIds = [];
         for ($i = 1; $i <= 12; $i++) {
             $group = new ServerGroup();
             $group->name = "Group $i";
             $group->save();
+            $groupIds[$i] = $group->id;
         }
-        $first = $this->node(1, ['group_ids' => [1, '1', '2']]);
+        $first = $this->node(1, ['group_ids' => [$groupIds[1], (string) $groupIds[1], (string) $groupIds[2]]]);
         for ($i = 2; $i <= 12; $i++) {
-            $this->node($i, ['group_ids' => ['2', $i], 'parent_id' => $first->id]);
+            $this->node($i, ['group_ids' => [(string) $groupIds[2], $groupIds[$i]], 'parent_id' => $first->id]);
         }
         Cache::put(CacheKey::get('SERVER_MX_LAST_CHECK_AT', $first->id), time(), 300);
         Cache::put(CacheKey::get('SERVER_MX_LAST_PUSH_AT', $first->id), time(), 300);
@@ -240,9 +313,9 @@ class ServerManagementTest extends TestCase
         DB::enableQueryLog();
         try {
             $groups = collect($this->getJson("{$this->url}/group/fetch")->assertOk()->json('data'))->keyBy('id');
-            $this->assertSame(1, $groups[1]['server_count']);
-            $this->assertSame(12, $groups[2]['server_count']);
-            $this->assertSame(1, $groups[12]['server_count']);
+            $this->assertSame(1, $groups[$groupIds[1]]['server_count']);
+            $this->assertSame(12, $groups[$groupIds[2]]['server_count']);
+            $this->assertSame(1, $groups[$groupIds[12]]['server_count']);
             $this->getJson("{$this->url}/manage/getNodes")->assertOk()->assertJsonCount(12, 'data')
                 ->assertJsonCount(2, 'data.0.groups')->assertJsonCount(1, 'data.1.groups')
                 ->assertJsonPath('data.1.parent.id', $first->id)
