@@ -29,16 +29,13 @@ class PaymentController extends Controller
     public function fetch()
     {
         $payments = Payment::orderBy('sort', 'ASC')->get()->makeVisible('config');
-        foreach ($payments as $k => $v) {
-            if (is_array($v->config)) {
-                $v->config = SecretFields::mask($v->config);
-            }
-            if (in_array($v->payment, ['EPay', 'EPays'], true) && is_array($v->config)) {
-                $config = $v->config;
+        foreach ($payments as $payment) {
+            $config = SecretFields::mask($payment->configuration() ?? []);
+            if (in_array($payment->payment, ['EPay', 'EPays'], true)) {
                 unset($config['merchant_private_key']);
-                $v->config = $config;
             }
-            $payments[$k]['notify_url'] = PaymentService::notificationUrl($v->payment, $v->uuid, $v->notify_domain);
+            $payment->config = $config;
+            $payment['notify_url'] = PaymentService::notificationUrl($payment->payment, $payment->uuid, $payment->notify_domain);
         }
         return $this->success($payments);
     }
@@ -94,8 +91,8 @@ class PaymentController extends Controller
                 return $this->fail([400202, '支付方式不存在']);
         }
         $epay = in_array($params['payment'], ['EPay', 'EPays'], true);
-        $saved = $payment && $payment->payment === $params['payment'] && is_array($payment->config)
-            ? $payment->config : [];
+        $saved = $payment && $payment->payment === $params['payment']
+            ? ($payment->configuration() ?? []) : [];
         if (is_array($params['config'])) {
             $config = $params['config'];
             $retain = $saved;
@@ -120,11 +117,12 @@ class PaymentController extends Controller
             $params['config'] = EpayProtocol::forStorage($params['config'], $saved);
         }
         try {
-            if ($payment) {
-                $payment->update($params);
-            } else {
+            if (!$payment) {
+                $payment = new Payment();
                 $params['uuid'] = Helper::randomChar(8);
-                Payment::create($params);
+            }
+            if (!$payment->fill($params)->save()) {
+                return $this->fail([500, '保存失败']);
             }
         } catch (\Exception $e) {
             // SQL exception messages may include the full payment configuration.

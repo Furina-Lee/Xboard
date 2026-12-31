@@ -61,7 +61,10 @@ class PlanController extends Controller
                         NodeGroupSyncJob::schedule($groups);
                     }
                 }
-                $plan->update($params);
+                if (!$plan->update($params)) {
+                    DB::rollBack();
+                    return $this->fail([500, '保存失败']);
+                }
                 DB::commit();
                 return $this->success(true);
             } catch (\Exception $e) {
@@ -70,7 +73,7 @@ class PlanController extends Controller
                 return $this->fail([500, '保存失败']);
             }
         }
-        if (!Plan::create($params)) {
+        if (!(new Plan($params))->save()) {
             return $this->fail([500, '创建失败']);
         }
         return $this->success(true);

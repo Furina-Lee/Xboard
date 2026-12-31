@@ -7,6 +7,7 @@ use App\Models\ServerMachine;
 use App\Models\User;
 use App\Services\DeviceStateService;
 use App\Services\NodeRegistry;
+use App\WebSocket\NodeConnectionState;
 use App\WebSocket\NodeWorker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -16,6 +17,8 @@ use Illuminate\Support\Facades\Redis;
 use Mockery;
 use Tests\Support\FakeNodeConnection;
 use Tests\TestCase;
+use Workerman\Events\EventInterface;
+use Workerman\Timer;
 use Workerman\Worker;
 
 class NodeWorkerTest extends TestCase
@@ -71,6 +74,37 @@ class NodeWorkerTest extends TestCase
     private function connect(FakeNodeConnection $conn, ServerMachine $machine): void
     {
         ($this->callbacks->onWebSocketConnect)($conn, "/ws?machine_id={$machine->id}&token={$machine->token}");
+    }
+
+    public function test_socket_state_preserves_workerman_context_and_cancels_the_timer_once(): void
+    {
+        [$machine, $nodes] = $this->makeMachineWithNodes(2);
+        $conn = new FakeNodeConnection();
+        $context = $conn->context = (object) ['streamSending' => true];
+        $loop = Mockery::mock(EventInterface::class);
+        $loop->shouldReceive('delay')->once()->andReturn(123);
+        $loop->shouldReceive('offDelay')->once()->with(123)->andReturn(true);
+        $event = new \ReflectionProperty(Timer::class, 'event');
+        $previous = $event->getValue();
+        Timer::init($loop);
+        try {
+            ($this->callbacks->onConnect)($conn);
+            $state = NodeConnectionState::forConnection($conn);
+            $this->assertSame(123, $state->authTimer);
+            $this->assertNotSame($state, NodeConnectionState::forConnection(new FakeNodeConnection()));
+            $this->connect($conn, $machine);
+            $this->assertSame($context, $conn->context);
+            $this->assertTrue($context->streamSending);
+            $this->assertNull($state->authTimer);
+            $this->assertSame($machine->id, $state->machineId);
+            $this->assertSame($nodes, $state->machineNodeIds);
+            foreach (['authTimer', 'nodeId', 'machineId', 'machineNodeIds'] as $field) {
+                $this->assertFalse(property_exists($conn, $field));
+            }
+            ($this->callbacks->onClose)($conn);
+        } finally {
+            $event->setValue(null, $previous);
+        }
     }
 
     public function test_machine_handshake_is_acknowledged_before_any_full_sync(): void

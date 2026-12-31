@@ -27,7 +27,7 @@ class NoticeController extends Controller
             unset($data['popup']);
         }
         if (!$request->input('id')) {
-            if (!Notice::create($data)) {
+            if (!(new Notice($data))->save()) {
                 return $this->fail([500, '保存失败']);
             }
         } else {

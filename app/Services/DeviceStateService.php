@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\User;
+use Illuminate\Redis\Connections\PhpRedisConnection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Redis;
 
@@ -88,11 +89,7 @@ class DeviceStateService
     private function deviceHashes(array $keys): \Generator
     {
         foreach (array_chunk($keys, self::BATCH_SIZE) as $batch) {
-            $hashes = count($batch) === 1 ? [Redis::hgetall($batch[0])] : Redis::pipeline(function ($pipe) use ($batch) {
-                foreach ($batch as $key) {
-                    $pipe->hgetall($key);
-                }
-            });
+            $hashes = count($batch) === 1 ? [Redis::hgetall($batch[0])] : $this->readDeviceBatch($batch);
             foreach ($batch as $index => $key) {
                 if (!is_array($hashes[$index] ?? null)) {
                     throw new \RuntimeException('Incomplete device state reply');
@@ -100,6 +97,26 @@ class DeviceStateService
                 yield (int) substr($key, strlen(self::PREFIX)) => $hashes[$index];
             }
         }
+    }
+
+    private function readDeviceBatch(array $batch): array
+    {
+        $read = static function ($pipe) use ($batch) {
+            foreach ($batch as $key) {
+                $pipe->hgetall($key);
+            }
+        };
+
+        // Laravel wraps PhpRedis's native pipeline and forwards Predis commands.
+        $connection = Redis::connection();
+        $replies = $connection instanceof PhpRedisConnection
+            ? $connection->pipeline($read)
+            : $connection->command('pipeline', [$read]);
+
+        if (!is_array($replies)) {
+            throw new \RuntimeException('Incomplete device state reply');
+        }
+        return $replies;
     }
 
     /**
@@ -249,14 +266,22 @@ class DeviceStateService
                 'n' => $count, 'at' => time(),
                 'subnets' => count(array_unique(array_map([RiskService::class, 'subnet'], $ips))),
             ], JSON_THROW_ON_ERROR);
-            Redis::eval(<<<'LUA'
+            $script = <<<'LUA'
 local old = redis.call('HGET', KEYS[1], ARGV[1])
 if not old or tonumber(cjson.decode(old).n) < tonumber(ARGV[2]) then
     redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
     redis.call('EXPIRE', KEYS[1], 691200)
 end
 return 1
-LUA, 1, self::PEAK_PREFIX . date('Y-m-d'), (string) $userId, $count, $data);
+LUA;
+            $arguments = [$script, 1, self::PEAK_PREFIX . date('Y-m-d'), (string) $userId, $count, $data];
+            $connection = Redis::connection();
+            if ($connection instanceof PhpRedisConnection) {
+                // Laravel's wrapper converts the Redis wire order to the extension's argument order.
+                $connection->eval(...$arguments);
+            } else {
+                $connection->command('eval', $arguments);
+            }
         } catch (\Throwable) {
             // Optional peak history must never interrupt a node report.
         }

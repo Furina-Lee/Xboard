@@ -25,6 +25,15 @@ class LoginServiceTest extends TestCase
         $this->service = app(LoginService::class);
     }
 
+    public function test_quick_login_requires_a_stored_user(): void
+    {
+        $this->assertNull($this->service->generateQuickLoginUrl(new User()));
+        $user = $this->createUser('quick@example.test', 'test-password');
+        $this->assertNotNull($this->service->generateQuickLoginUrl($user));
+        $user->delete();
+        $this->assertNull($this->service->generateQuickLoginUrl($user));
+    }
+
     public function test_reset_password_rejects_missing_cached_email_code(): void
     {
         $user = $this->createUser('victim@example.com', 'old-password');

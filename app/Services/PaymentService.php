@@ -31,27 +31,22 @@ class PaymentService
             if (!$paymentModel) {
                 throw new ApiException('payment not found');
             }
-            $payment = $paymentModel->makeVisible('config')->toArray();
         }
         if ($uuid) {
             $paymentModel = Payment::where('uuid', $uuid)->first();
             if (!$paymentModel) {
                 throw new ApiException('payment not found');
             }
-            $payment = $paymentModel->makeVisible('config')->toArray();
         }
 
         $this->config = [];
-        if (isset($payment)) {
-            $this->configuredMethod = $payment['payment'];
-            $this->config = is_string($payment['config']) ? json_decode($payment['config'], true) : $payment['config'];
-            if (!is_array($this->config)) {
-                throw new ApiException('invalid payment config');
-            }
-            $this->config['enable'] = $payment['enable'];
-            $this->config['id'] = $payment['id'];
-            $this->config['uuid'] = $payment['uuid'];
-            $this->config['notify_domain'] = $payment['notify_domain'] ?? '';
+        if (isset($paymentModel)) {
+            $this->configuredMethod = $paymentModel->payment;
+            $this->config = $paymentModel->configuration() ?? throw new ApiException('invalid payment config');
+            $this->config['enable'] = $paymentModel->enable;
+            $this->config['id'] = $paymentModel->id;
+            $this->config['uuid'] = $paymentModel->uuid;
+            $this->config['notify_domain'] = $paymentModel->notify_domain ?? '';
         }
 
         // Queue workers do not pass through the HTTP plugin middleware.

@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\PaymentService;
 use App\Services\Plugin\HookManager;
 use App\Services\Plugin\PluginManager;
+use App\Support\SecretFields;
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
@@ -83,6 +84,39 @@ class EpayV1Test extends TestCase
         $this->assertSame(1, $result['type']);
         $this->assertStringStartsWith('https://gateway.invalid/shop/submit.php?', $result['data']);
         $this->assertEmpty($this->history);
+    }
+
+    public function test_legacy_json_config_survives_a_masked_admin_edit(): void
+    {
+        admin_setting(['app_url' => 'https://panel.test']);
+        $original = $this->payment->config;
+        $this->payment->update(['config' => json_encode($original, JSON_THROW_ON_ERROR)]);
+        $this->assertSame($original, $this->payment->refresh()->configuration());
+        $this->assertSame(1, $this->checkout()['type']);
+        $admin = app(AdminPaymentController::class);
+        $config = $admin->fetch()->getData(true)['data'][0]['config'];
+        $this->assertSame(SecretFields::MASK, $config['key']);
+        $edit = [
+            'id' => $this->payment->id, 'name' => 'Updated', 'payment' => 'EPay', 'config' => $config,
+        ];
+        $this->assertSame(200, $admin->save(Request::create('/', 'POST', $edit))->getStatusCode());
+        $this->assertSame($original['key'], $this->payment->refresh()->config['key']);
+
+        Payment::updating(static fn () => false);
+        $edit['name'] = 'Cancelled';
+        $this->assertSame(500, $admin->save(Request::create('/', 'POST', $edit))->getStatusCode());
+        $this->assertSame('Updated', $this->payment->refresh()->name);
+        $this->assertEmpty($this->history);
+    }
+
+    public function test_invalid_stored_config_does_not_break_the_admin_list_or_start_checkout(): void
+    {
+        $this->payment->update(['config' => 'malformed']);
+        $this->assertNull($this->payment->refresh()->configuration());
+        $this->assertSame([], app(AdminPaymentController::class)->fetch()->getData(true)['data'][0]['config']);
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('invalid payment config');
+        $this->checkout();
     }
 
     public function test_fee_inputs_match_storage_precision_and_checkout_rounds_once(): void
@@ -353,6 +387,33 @@ class EpayV1Test extends TestCase
         $job->handle();
         $job->handle();
         $this->assertCount(2, $this->history);
+        $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
+        Bus::assertDispatchedSync(OrderHandleJob::class, 1);
+    }
+
+    public function test_queued_v1_recheck_without_a_version_field_still_uses_the_v1_gateway(): void
+    {
+        Bus::fake([OrderHandleJob::class, RecheckEpayPayment::class]);
+        config(['queue.default' => 'redis']);
+        $this->respond(['status' => 0]);
+        $this->assertFalse($this->plugin->notify($this->notification()));
+        $job = Bus::dispatched(RecheckEpayPayment::class)->sole();
+        $check = (new \ReflectionProperty($job, 'check'))->getValue($job);
+
+        // Recreate a queued payload written before EpayVerification had a version property.
+        $type = new \ReflectionClass($check);
+        $legacy = $type->newInstanceWithoutConstructor();
+        foreach ($type->getProperties() as $field) {
+            if (!$field->isStatic() && $field->name !== 'v2') {
+                $field->setValue($legacy, $field->getValue($check));
+            }
+        }
+        $this->assertFalse($type->getProperty('v2')->isInitialized($legacy));
+        $queued = unserialize(serialize(new RecheckEpayPayment($legacy, 1)));
+        $this->respond();
+        $queued->handle();
+        $this->assertCount(2, $this->history);
+        $this->assertSame('/shop/api.php', $this->history[1]['request']->getUri()->getPath());
         $this->assertSame(Order::STATUS_PROCESSING, $this->order->refresh()->status);
         Bus::assertDispatchedSync(OrderHandleJob::class, 1);
     }

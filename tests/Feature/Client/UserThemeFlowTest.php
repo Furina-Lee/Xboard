@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Client;
 
+use App\Exceptions\ApiException;
 use App\Models\Knowledge;
 use App\Models\Order;
 use App\Models\Plan;
@@ -11,6 +12,8 @@ use App\Services\PlanService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Laravel\Sanctum\TransientToken;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class UserThemeFlowTest extends TestCase
@@ -42,6 +45,55 @@ class UserThemeFlowTest extends TestCase
             'prices' => ['monthly' => 10.99, 'yearly' => 98.50, 'reset_traffic' => 0.99, 'onetime' => 8.99],
             'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
         ], $options))->refresh();
+    }
+
+    public static function loginContexts(): iterable
+    {
+        yield 'device' => ['device', ['current']];
+        yield 'browser session' => ['session', []];
+        yield 'no associated token' => ['none', []];
+    }
+
+    #[DataProvider('loginContexts')]
+    public function test_password_change_only_retains_a_current_persisted_device(string $context, array $remaining): void
+    {
+        $user = $this->member();
+        $user->update(['password' => password_hash('old-password', PASSWORD_DEFAULT)]);
+        $user->createToken('other');
+        $device = $user->createToken('current')->accessToken;
+        if ($context === 'device') {
+            $user->withAccessToken($device);
+        } elseif ($context === 'session') {
+            $user->withAccessToken(new TransientToken());
+        }
+
+        $this->actingAs($user, 'sanctum')->postJson('/api/v1/user/changePassword', [
+            'old_password' => 'old-password', 'new_password' => 'new-password',
+        ])->assertOk()->assertJsonPath('data', true);
+        $this->assertTrue(password_verify('new-password', $user->refresh()->password));
+        $this->assertSame($remaining, $user->tokens()->pluck('name')->all());
+    }
+
+    public function test_order_details_report_a_removed_plan(): void
+    {
+        $user = $this->member();
+        $plan = $this->plan('Discontinued');
+        $order = Order::create([
+            'user_id' => $user->id, 'plan_id' => $plan->id, 'period' => Plan::PERIOD_MONTHLY,
+            'type' => 1, 'trade_no' => 'removed-plan', 'status' => Order::STATUS_PENDING, 'total_amount' => 100,
+        ]);
+        $plan->delete();
+
+        $this->actingAs($user, 'sanctum')->getJson("/api/v1/user/order/detail?trade_no=$order->trade_no")
+            ->assertStatus(400)->assertJsonPath('message', __('Subscription plan does not exist'));
+    }
+
+    public function test_unsaved_plan_cannot_be_purchased(): void
+    {
+        $plan = new Plan(['name' => 'Draft', 'sell' => true, 'prices' => ['monthly' => 10]]);
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage(__('Subscription plan does not exist'));
+        (new PlanService($plan))->validatePurchase($this->member(), Plan::PERIOD_MONTHLY);
     }
 
     public function test_catalogue_matches_individual_capacity_checks_and_returns_a_json_list(): void

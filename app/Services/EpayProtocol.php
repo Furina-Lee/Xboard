@@ -14,9 +14,9 @@ final readonly class EpayProtocol
     private const ENCRYPTED = 'encrypted:';
 
     public bool $v2;
-    private string $key;
-    private OpenSSLAsymmetricKey $merchant;
-    private OpenSSLAsymmetricKey $platform;
+    private ?string $key;
+    private ?OpenSSLAsymmetricKey $merchant;
+    private ?OpenSSLAsymmetricKey $platform;
 
     public function __construct(#[\SensitiveParameter] array $config)
     {
@@ -31,6 +31,8 @@ final readonly class EpayProtocol
                 throw new ApiException('请填写易支付 V1 通信密钥。');
             }
             $this->key = $config['key'];
+            $this->merchant = null;
+            $this->platform = null;
             return;
         }
 
@@ -45,6 +47,7 @@ final readonly class EpayProtocol
                 throw new ApiException('无法读取 V2 商户私钥，请核对面板 APP_KEY 或重新填写私钥。');
             }
         }
+        $this->key = null;
         $this->merchant = self::rsaKey($private, true);
         $this->platform = self::rsaKey($config['platform_public_key'] ?? null, false);
     }

@@ -148,7 +148,7 @@ class LoginService
      */
     public function generateQuickLoginUrl(User $user, ?string $redirect = null): ?string
     {
-        if (!$user || !$user->exists) {
+        if (!$user->exists) {
             return null;
         }
 

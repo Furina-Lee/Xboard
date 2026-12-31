@@ -98,7 +98,7 @@ class CouponController extends Controller
             if (!isset($params['code'])) {
                 $params['code'] = Helper::randomChar(8);
             }
-            if (!Coupon::create($params)) {
+            if (!(new Coupon($params))->save()) {
                 return $this->fail([500, '创建失败']);
             }
         } else {

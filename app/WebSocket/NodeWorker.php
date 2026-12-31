@@ -207,7 +207,8 @@ class NodeWorker
 
             $this->guarded("full sync of node#{$nodeId}", function () use ($conn, $nodeId) {
                 $node = Server::find($nodeId);
-                if (!$node || (isset($conn->machineId) && (!$node->enabled || (int) $node->machine_id !== $conn->machineId))) {
+                $machineId = NodeConnectionState::forConnection($conn)->machineId;
+                if (!$node || ($machineId !== null && (!$node->enabled || (int) $node->machine_id !== $machineId))) {
                     return;
                 }
                 NodeEventHandlers::pushFullSync($conn, $node);
@@ -219,9 +220,10 @@ class NodeWorker
 
     public function onConnect(TcpConnection $conn): void
     {
-        $conn->authTimer = Timer::add(self::AUTH_TIMEOUT, function () use ($conn) {
-            unset($conn->authTimer);
-            if (empty($conn->nodeId) && empty($conn->machineId)) {
+        $state = NodeConnectionState::forConnection($conn);
+        $state->authTimer = Timer::add(self::AUTH_TIMEOUT, function () use ($conn, $state) {
+            $state->authTimer = null;
+            if ($state->nodeId === null && $state->machineId === null) {
                 $conn->close(json_encode([
                     'event' => 'error',
                     'data' => ['message' => 'auth timeout'],
@@ -241,10 +243,7 @@ class NodeWorker
 
         parse_str($queryString, $params);
 
-        if (isset($conn->authTimer)) {
-            Timer::del($conn->authTimer);
-            unset($conn->authTimer);
-        }
+        NodeConnectionState::forConnection($conn)->cancelAuthTimer();
 
         // 判断认证模式
         if (!empty($params['machine_id'])) {
@@ -280,7 +279,7 @@ class NodeWorker
             return;
         }
 
-        $conn->nodeId = $nodeId;
+        NodeConnectionState::forConnection($conn)->nodeId = $nodeId;
         NodeRegistry::add($nodeId, $conn);
         Cache::put("node_ws_alive:{$nodeId}", true, 86400);
 
@@ -326,8 +325,9 @@ class NodeWorker
 
         // 连接上记录所属机器和节点列表（先于注册，保证中途失败时 onClose 能完整清理）
         $nodeIds = $nodes->pluck('id')->all();
-        $conn->machineId = $machineId;
-        $conn->machineNodeIds = $nodeIds;
+        $state = NodeConnectionState::forConnection($conn);
+        $state->machineId = $machineId;
+        $state->machineNodeIds = $nodeIds;
 
         NodeRegistry::addMachine($machineId, $conn);
 
@@ -367,14 +367,15 @@ class NodeWorker
         }
 
         $event = $msg['event'] ?? '';
+        $state = NodeConnectionState::forConnection($conn);
 
         // 机器连接：从消息中读取 node_id 来分派到具体节点
-        if (!empty($conn->machineId)) {
-            if (NodeRegistry::getMachine($conn->machineId) !== $conn) {
+        if ($state->machineId !== null) {
+            if (NodeRegistry::getMachine($state->machineId) !== $conn) {
                 return;
             }
             if ($event === 'pong') {
-                foreach ($conn->machineNodeIds as $nid) {
+                foreach ($state->machineNodeIds as $nid) {
                     if (NodeRegistry::get($nid) === $conn) {
                         Cache::put("node_ws_alive:{$nid}", true, 86400);
                     }
@@ -383,7 +384,7 @@ class NodeWorker
             }
 
             $nodeId = (int) ($msg['data']['node_id'] ?? 0);
-            if ($nodeId <= 0 || NodeRegistry::get($nodeId) !== $conn || !in_array($nodeId, $conn->machineNodeIds, true)) {
+            if ($nodeId <= 0 || NodeRegistry::get($nodeId) !== $conn || !in_array($nodeId, $state->machineNodeIds, true)) {
                 return;
             }
             if (isset($this->handlers[$event])) {
@@ -394,7 +395,7 @@ class NodeWorker
         }
 
         // 旧模式：单节点
-        $nodeId = $conn->nodeId ?? null;
+        $nodeId = $state->nodeId;
         if (isset($this->handlers[$event]) && $nodeId && NodeRegistry::get($nodeId) === $conn) {
             $handler = $this->handlers[$event];
             $handler($conn, $nodeId, $msg['data'] ?? []);
@@ -403,17 +404,15 @@ class NodeWorker
 
     public function onClose(TcpConnection $conn): void
     {
-        if (isset($conn->authTimer)) {
-            Timer::del($conn->authTimer);
-            unset($conn->authTimer);
-        }
+        $state = NodeConnectionState::forConnection($conn);
+        $state->cancelAuthTimer();
 
         // A graceful close can finish after a replacement has reported new devices.
         // Detach every owned mapping before any fallible cache or database operation.
-        if (isset($conn->machineId)) {
-            NodeRegistry::removeMachine($conn->machineId, $conn);
+        if ($state->machineId !== null) {
+            NodeRegistry::removeMachine($state->machineId, $conn);
         }
-        $nodeIds = $conn->machineNodeIds ?? (isset($conn->nodeId) ? [$conn->nodeId] : []);
+        $nodeIds = $state->nodeId === null ? $state->machineNodeIds : [$state->nodeId];
         $detached = [];
         foreach ($nodeIds as $nodeId) {
             if (($this->pendingFullSync[$nodeId] ?? null) === $conn) {
@@ -431,7 +430,7 @@ class NodeWorker
         $this->clearDetachedNodes($detached);
 
         Log::debug('[WS] Disconnected', [
-            'machine_id' => $conn->machineId ?? null,
+            'machine_id' => $state->machineId,
             'nodes' => $detached,
             'total' => NodeRegistry::count(),
             'machines' => NodeRegistry::machineCount(),

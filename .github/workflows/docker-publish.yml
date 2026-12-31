@@ -26,6 +26,12 @@ jobs:
           cache-dependency-path: admin-ui/package-lock.json
       - name: Build isolated PHPUnit environment
         run: docker build -f .docker/test/Dockerfile -t xboard-tests .
+      - name: Check application types with PHPStan
+        run: |
+          docker run --rm --network none --entrypoint php \
+            -e APP_ENV=testing -e DB_CONNECTION=sqlite -e DB_DATABASE=:memory: \
+            -e CACHE_DRIVER=array -e SESSION_DRIVER=array -e QUEUE_CONNECTION=sync \
+            xboard-tests vendor/bin/phpstan analyse --configuration=phpstan.neon --no-progress --memory-limit=1G
       - name: Check legacy admin and checkout assets
         run: |
           docker run --rm --network none --entrypoint php -v "$PWD/public/assets/admin:/app/public/assets/admin" xboard-tests scripts/patch-admin-mc1.php

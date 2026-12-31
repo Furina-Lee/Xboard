@@ -23,7 +23,8 @@ final readonly class EpayVerification
         public string $tradeNo,
         private string $gatewayNo,
         private int $cents,
-        private bool $v2,
+        // A job serialized before V2 has no version field. Only new jobs supply it.
+        private ?bool $v2,
     ) {
     }
 

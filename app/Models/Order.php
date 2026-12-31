@@ -36,7 +36,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int|null $paid_at
  * @property string|null $callback_no
  *
- * @property-read Plan $plan
+ * @property-read Plan|null $plan
  * @property-read Payment|null $payment
  * @property-read User $user
  * @property-read \Illuminate\Database\Eloquent\Collection<int, CommissionLog> $commission_log

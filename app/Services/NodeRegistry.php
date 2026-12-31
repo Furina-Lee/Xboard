@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\WebSocket\NodeConnectionState;
 use Workerman\Connection\TcpConnection;
 
 /**
@@ -19,7 +20,7 @@ class NodeRegistry
     public static function add(int $nodeId, TcpConnection $conn): void
     {
         $previous = self::$connections[$nodeId] ?? null;
-        if ($previous && $previous !== $conn && !isset($previous->machineId)) {
+        if ($previous && $previous !== $conn && NodeConnectionState::forConnection($previous)->machineId === null) {
             // A standalone node is replaced as a whole. Machines share a socket
             // across nodes, and addMachine already handles machine reconnects.
             $previous->close();
@@ -77,7 +78,7 @@ class NodeRegistry
 
         // Machine-mode connections multiplex multiple node IDs through the same
         // socket, so node-scoped events must carry node_id for the client mux.
-        if (!empty($conn->machineNodeIds) && $event !== 'sync.nodes' && !array_key_exists('node_id', $data)) {
+        if (NodeConnectionState::forConnection($conn)->machineNodeIds && $event !== 'sync.nodes' && !array_key_exists('node_id', $data)) {
             $data['node_id'] = $nodeId;
         }
 
@@ -105,7 +106,8 @@ class NodeRegistry
             return $changes;
         }
 
-        $oldNodeIds = $conn->machineNodeIds ?? [];
+        $state = NodeConnectionState::forConnection($conn);
+        $oldNodeIds = $state->machineNodeIds;
 
         // Remove nodes no longer on this machine
         foreach (array_diff($oldNodeIds, $newNodeIds) as $removedId) {
@@ -124,7 +126,7 @@ class NodeRegistry
             }
         }
 
-        $conn->machineNodeIds = $newNodeIds;
+        $state->machineNodeIds = $newNodeIds;
         return $changes;
     }
 

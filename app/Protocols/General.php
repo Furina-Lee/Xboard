@@ -160,7 +160,7 @@ class General extends AbstractProtocol
                 if ($mode = data_get($protocol_settings, 'network_settings.mode', 'auto'))
                     $config['mode'] = $mode;
                 if ($extra = data_get($protocol_settings, 'network_settings.extra'))
-                    $config['extra'] = is_array($extra) && !empty($extra) ? json_encode($extra) : null;
+                    $config['extra'] = is_array($extra) ? json_encode($extra) : null;
                 break;
             case 'mc1':
                 Helper::configureMc1Settings(data_get($protocol_settings, 'network_settings', []), $config, $server['host']);
@@ -258,7 +258,7 @@ class General extends AbstractProtocol
                 if ($mode = data_get($protocol_settings, 'network_settings.mode', 'auto'))
                     $config['mode'] = $mode;
                 if ($extra = data_get($protocol_settings, 'network_settings.extra'))
-                    $config['extra'] = is_array($extra) && !empty($extra) ? json_encode($extra) : null;
+                    $config['extra'] = is_array($extra) ? json_encode($extra) : null;
                 break;
             case 'mc1':
                 Helper::configureMc1Settings(data_get($protocol_settings, 'network_settings', []), $config, $server['host']);
@@ -339,7 +339,7 @@ class General extends AbstractProtocol
                 if ($mode = data_get($protocol_settings, 'network_settings.mode', 'auto'))
                     $array['mode'] = $mode;
                 if ($extra = data_get($protocol_settings, 'network_settings.extra'))
-                    $array['extra'] = is_array($extra) && !empty($extra) ? json_encode($extra) : null;
+                    $array['extra'] = is_array($extra) ? json_encode($extra) : null;
                 break;
             case 'mc1':
                 Helper::configureMc1Settings(data_get($protocol_settings, 'network_settings', []), $array, $server['host']);

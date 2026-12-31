@@ -4,6 +4,8 @@ namespace Tests\Unit\Services;
 
 use App\Services\DeviceStateService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Connections\PredisConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Mockery;
@@ -114,7 +116,7 @@ class DeviceStateServiceTest extends TestCase
     public function test_incomplete_redis_replies_do_not_clear_devices(): void
     {
         Redis::shouldReceive('keys')->once()->andReturn(['user_devices:1', 'user_devices:2']);
-        Redis::shouldReceive('pipeline')->once()->andReturn([['10:192.0.2.1' => time()], false]);
+        $this->mockConnection()->shouldReceive('pipeline')->once()->andReturn([['10:192.0.2.1' => time()], false]);
         Redis::shouldReceive('hdel')->never();
 
         $this->expectException(\RuntimeException::class);
@@ -129,8 +131,11 @@ class DeviceStateServiceTest extends TestCase
             2 => ['10:192.0.2.1' => time()],
         ]);
         $peak = null;
-        Redis::shouldReceive('eval')->once()->andReturnUsing(
-            function ($script, $numKeys, $key, $uid, $count, $json) use (&$peak) {
+        $client = Mockery::mock();
+        Redis::shouldReceive('connection')->once()->andReturn(new PhpRedisConnection($client));
+        $client->shouldReceive('eval')->once()->andReturnUsing(
+            function ($script, $args, $numKeys) use (&$peak) {
+                [, $uid, $count, $json] = $args;
                 $peak = [$uid, $count, json_decode($json, true)];
             }
         );
@@ -148,6 +153,46 @@ class DeviceStateServiceTest extends TestCase
         $this->assertSame([], (new DeviceStateService())->clearNodesDevices([]));
     }
 
+    public function test_phpredis_connection_converts_pipeline_and_peak_arguments_for_the_extension(): void
+    {
+        $client = Mockery::mock();
+        $client->shouldReceive('pipeline')->once()->withNoArgs()->andReturnSelf();
+        $client->shouldReceive('hgetall')->once()->with('user_devices:11');
+        $client->shouldReceive('hgetall')->once()->with('user_devices:12');
+        $client->shouldReceive('exec')->once()->andReturn([
+            ['4:192.0.2.1' => time(), '4:192.0.2.2' => time()], [],
+        ]);
+        $client->shouldReceive('eval')->once()->withArgs(
+            fn ($script, $args, $keys) => is_string($script) && $keys === 1
+                && str_starts_with($args[0], DeviceStateService::PEAK_PREFIX)
+                && $args[1] === '11' && $args[2] === 2 && json_decode($args[3], true)['n'] === 2
+        )->andReturn(1);
+        Redis::shouldReceive('connection')->twice()->andReturn(new PhpRedisConnection($client));
+
+        (new DeviceStateService())->notifyUpdates([11, 12]);
+    }
+
+    public function test_predis_connection_forwards_pipeline_and_peak_in_redis_wire_order(): void
+    {
+        $client = Mockery::mock();
+        $client->shouldReceive('pipeline')->once()->andReturnUsing(function ($read) {
+            $pipe = Mockery::mock();
+            $pipe->shouldReceive('hgetall')->once()->with('user_devices:21');
+            $pipe->shouldReceive('hgetall')->once()->with('user_devices:22');
+            $read($pipe);
+
+            return [[], ['4:192.0.2.1' => time(), '4:192.0.2.2' => time()]];
+        });
+        $client->shouldReceive('eval')->once()->withArgs(
+            fn ($script, $keys, $key, $id, $count, $data) => is_string($script) && $keys === 1
+                && str_starts_with($key, DeviceStateService::PEAK_PREFIX)
+                && $id === '22' && $count === 2 && json_decode($data, true)['n'] === 2
+        )->andReturn(1);
+        Redis::shouldReceive('connection')->twice()->andReturn(new PredisConnection($client));
+
+        (new DeviceStateService())->notifyUpdates([21, 22]);
+    }
+
     /**
      * @param array<int, array<string, int>> $byUser userId => {"nodeId:ip": timestamp}
      */
@@ -159,6 +204,13 @@ class DeviceStateServiceTest extends TestCase
         $this->fakeHashes($byUser);
     }
 
+    private function mockConnection(): PhpRedisConnection
+    {
+        $connection = Mockery::mock(PhpRedisConnection::class);
+        Redis::shouldReceive('connection')->once()->andReturn($connection);
+        return $connection;
+    }
+
     private function fakeHashes(array $byUser): void
     {
         if (count($byUser) === 1) {
@@ -167,7 +219,7 @@ class DeviceStateServiceTest extends TestCase
         }
         // One pipelined round trip for every hash, never one request per user.
         Redis::shouldReceive('hgetall')->never();
-        Redis::shouldReceive('pipeline')->once()->andReturnUsing(function (callable $commands) use ($byUser) {
+        $this->mockConnection()->shouldReceive('pipeline')->once()->andReturnUsing(function (callable $commands) use ($byUser) {
             $pipe = new class ($byUser) {
                 public array $replies = [];
 

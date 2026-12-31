@@ -35,7 +35,7 @@ class KnowledgeController extends Controller
         $params = $request->validated();
 
         if (!$request->input('id')) {
-            if (!Knowledge::create($params)) {
+            if (!(new Knowledge($params))->save()) {
                 return $this->fail([500, '创建失败']);
             }
         } else {

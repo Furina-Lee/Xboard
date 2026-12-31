@@ -19,4 +19,15 @@ class Payment extends Model
     protected $hidden = [
         'config',
     ];
+
+    /** Some older channels stored a JSON string inside the JSON column. */
+    public function configuration(): ?array
+    {
+        $config = $this->getAttribute('config');
+        if (is_string($config)) {
+            $config = json_decode($config, true);
+        }
+
+        return is_array($config) ? $config : null;
+    }
 }

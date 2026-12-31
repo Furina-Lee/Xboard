@@ -6,6 +6,7 @@
 !composer.lock
 !config/
 !database/
+!phpstan.neon
 !phpunit.xml.dist
 !plugins/
 !plugins-core/

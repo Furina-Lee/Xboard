@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Services\DeviceStateService;
 use App\Services\RiskService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Support\Facades\Redis;
 use Tests\TestCase;
 
 /**
@@ -115,11 +117,13 @@ class UserBatchAndRiskTest extends TestCase
         $now = time();
         $ips = ['1:10.1.1.1'=>$now,'2:10.1.1.1'=>$now,'2:10.1.1.2'=>$now,
             '3:2001:db8::1'=>$now,'4:2001:db8:0:0::2'=>$now,'1:172.16.1.1'=>$now-800];
-        \Illuminate\Support\Facades\Redis::shouldReceive('hgetall')->once()->andReturn($ips);
+        Redis::shouldReceive('hgetall')->once()->andReturn($ips);
         $peak = null;
-        \Illuminate\Support\Facades\Redis::shouldReceive('eval')->once()->andReturnUsing(
-            function ($script, $keys, $key, $id, $count, $json) use (&$peak) {
-                $peak = json_decode($json, true);
+        $client = \Mockery::mock();
+        Redis::shouldReceive('connection')->once()->andReturn(new PhpRedisConnection($client));
+        $client->shouldReceive('eval')->once()->andReturnUsing(
+            function ($script, $args, $keys) use (&$peak) {
+                $peak = json_decode($args[3], true);
                 throw new \RuntimeException('optional cache failed');
             }
         );

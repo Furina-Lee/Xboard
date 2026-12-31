@@ -76,7 +76,7 @@ class UserController extends Controller
         }
         
         $currentToken = $user->currentAccessToken();
-        if ($currentToken) {
+        if (isset($currentToken->id)) {
             $user->tokens()->where('id', '!=', $currentToken->id)->delete();
         } else {
             $user->tokens()->delete();

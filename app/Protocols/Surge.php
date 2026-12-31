@@ -259,7 +259,7 @@ class Surge extends AbstractProtocol
             $config[] = "download-bandwidth={$protocol_settings['bandwidth']['down']}";
         }
         if (data_get($protocol_settings, 'tls.allow_insecure')) {
-            $config[] = !!data_get($protocol_settings, 'tls.allow_insecure') ? 'skip-cert-verify=true' : 'skip-cert-verify=false';
+            $config[] = 'skip-cert-verify=true';
         }
         $config = array_filter($config);
         $uri = implode(',', $config);

@@ -75,7 +75,7 @@ class PlanService
 
     public function validatePurchase(User $user, string $period): void
     {
-        if (!$this->plan) {
+        if (!$this->plan->exists) {
             throw new ApiException(__('Subscription plan does not exist'));
         }
 
