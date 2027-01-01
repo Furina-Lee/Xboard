@@ -56,6 +56,51 @@ function xboardPaymentFeeText(field) {
   };
   return (labels[lL.language] || labels.en)[field];
 }
+function xboardCouponText(key) {
+  const labels = {
+    "zh-CN": {
+      code: "自定义券码",
+      edit: "保存后旧券码失效，剩余次数和使用记录保留",
+      count: "自定义券码时留空或填 1。批量生成 1–500 张随机券码会自动启用并下载 CSV。",
+      invalid: "请检查优惠券名称、金额、数量和有效期",
+      check: "未能确认优惠券保存结果，请先核对列表，避免重复提交",
+    },
+    "ru-RU": {
+      code: "Свой код купона",
+      edit: "Старый код перестанет действовать. Остаток и история сохранятся.",
+      count: "Для своего кода оставьте поле пустым или введите 1. Пакет из 1–500 случайных кодов активируется и скачивается в CSV.",
+      invalid: "Проверьте название, сумму, количество и срок действия купона",
+      check: "Сохранение не подтверждено. Проверьте список, прежде чем повторить операцию.",
+    },
+    en: {
+      code: "Custom coupon code",
+      edit: "The old code will stop working. Remaining uses and history are kept.",
+      count: "For a custom code leave this blank or enter 1. Batches of 1–500 random codes are activated and exported to CSV.",
+      invalid: "Check the coupon name, value, quantity and dates",
+      check: "Save unconfirmed. Check the coupon list before submitting again.",
+    },
+  };
+  return (labels[lL.language] || labels.en)[key];
+}
+function xboardCouponPayload(values, original) {
+  const payload = {...values, code: values.code?.trim() || null};
+  if (original?.id) {
+    payload.original_code = original.code;
+    if (String(values.limit_use ?? "") === String(original.limit_use ?? "")) delete payload.limit_use;
+  }
+  if (payload.code && payload.generate_count === 1) payload.generate_count = null;
+  return payload;
+}
+function xboardCouponError(error, fallback) {
+  const path = error.config?.url?.split("?")[0] || "";
+  if (!/\/coupon\/(generate|update)$/.test(path)) return fallback;
+  const status = error.response?.status;
+  const detail = Object.values(error.response?.data?.errors || {}).flat().find(item => typeof item === "string" && item.trim());
+  if (detail) return detail;
+  if (fallback && fallback !== lL.t("common:http.unknownException")) return fallback;
+  if (status === 422) return xboardCouponText("invalid");
+  return xboardCouponText("check") + (status ? " (HTTP " + status + ")" : "");
+}
 function xboardUnconfirmedWrite() {
   const message = ({"zh-CN":"未能确认保存结果，请刷新后核对","ru-RU":"Не удалось подтвердить сохранение. Обновите страницу и проверьте данные."})[lL.language] || "Could not confirm the save. Refresh and check the result.";
   gE.error(message);
@@ -195,8 +240,15 @@ JS);
 
 $source = replaceOnce($source, 'Promise.reject(e.response?.data||{data:null,code:-1,message:lL.t("common:http.unknownError")})',
     'xboardRejectReported(e.response?.data||{data:null,code:-1,message:lL.t("common:http.unknownError")})');
-$source = replaceOnce($source, 'const i=await nT(e);if(e.generate_count&&"string"==typeof i)',
-    'const i=await nT(e).catch(xboardHandleReported);if(i===undefined)return;if(e.generate_count&&"string"!=typeof i){await xboardUnconfirmedWrite().catch(xboardHandleReported);return}if(e.generate_count)');
+$source = replaceOnce($source, 'gE.error(n||i[t]||lL.t("common:http.unknownException"))',
+    'gE.error(xboardCouponError(e,n||i[t])||lL.t("common:http.unknownException"))');
+
+// Keep the code visible for quantity 1 and use the same JSON/CSV distinction as the API.
+$source = replaceOnce($source,
+    '"create"===n&&Q.jsx(TYt,{control:m.control,name:"generate_count",type:"number",label:o("form.generateCount.label"),placeholder:o("form.generateCount.placeholder"),description:o("form.generateCount.description"),className:"w-full"}),(!m.watch("generate_count")||null==m.watch("generate_count"))&&Q.jsx(TYt,{control:m.control,name:"code",label:o("form.code.label"),placeholder:o("form.code.placeholder"),description:o("form.code.description"),className:"w-full"})',
+    'Q.jsx(TYt,{control:m.control,name:"code",label:xboardCouponText("code"),placeholder:o("form.code.placeholder"),description:"edit"===n?xboardCouponText("edit"):o("form.code.description"),className:"w-full"}),"create"===n&&Q.jsx(TYt,{control:m.control,name:"generate_count",type:"number",label:o("form.generateCount.label"),placeholder:o("form.generateCount.placeholder"),description:xboardCouponText("count"),onChangeCustom:(v,f)=>f.onChange(v===""?null:Number(v)),className:"w-full"})');
+$source = replaceOnce($source, 'async e=>{const i=await nT(e);if(e.generate_count&&"string"==typeof i)',
+    'async values=>{const payload=xboardCouponPayload(values,e);const i=await nT(payload).catch(err=>{xboardHandleReported(err);if(!err.errors&&!err.status)t()});if(i===undefined)return;if(payload.generate_count&&"string"!=typeof i){await xboardUnconfirmedWrite().catch(xboardHandleReported);return}if(payload.generate_count)');
 
 // The pinned build uses uncontrolled switches. A rejected toggle must not look saved.
 $switches = [

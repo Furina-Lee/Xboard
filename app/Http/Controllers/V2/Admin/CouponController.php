@@ -4,11 +4,15 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\CouponGenerate;
-use App\Http\Requests\Admin\CouponSave;
 use App\Models\Coupon;
-use App\Utils\Helper;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class CouponController extends Controller
 {
@@ -44,6 +48,7 @@ class CouponController extends Controller
         $this->applyFiltersAndSorts($request, $builder);
         $coupons = $builder
             ->orderBy('created_at', 'desc')
+            ->orderBy('id', 'desc')
             ->paginate($pageSize, ["*"], 'page', $current);
         return $this->paginate($coupons);
     }
@@ -51,20 +56,19 @@ class CouponController extends Controller
     public function update(Request $request)
     {
         $params = $request->validate([
-            'id' => 'required|numeric',
-            'show' => 'required|boolean'
+            'id' => 'required|integer|min:1',
+            'show' => 'required_without:code|boolean',
+            'code' => 'sometimes|required|string|max:255',
+            'original_code' => 'sometimes|required|string|max:255',
         ], [
             'id.required' => '优惠券ID不能为空',
-            'id.numeric' => '优惠券ID必须为数字'
+            'id.integer' => '优惠券ID必须为数字',
+            'show.required_without' => '请填写新券码或指定启用状态',
+            'code.required' => '修改时券码不能为空',
+            'code.string' => '券码必须为文本',
+            'code.max' => '券码不能超过 255 个字符',
         ]);
-        $coupon = Coupon::find($params['id']);
-        if (!$coupon) {
-            return $this->fail([404, '优惠券不存在']);
-        }
-        if (!$coupon->update(['show' => $params['show']])) {
-            return $this->fail([500, '保存失败']);
-        }
-        return $this->success(true);
+        return $this->saveCoupon($params);
     }
 
     public function show(Request $request)
@@ -88,38 +92,82 @@ class CouponController extends Controller
 
     public function generate(CouponGenerate $request)
     {
-        if ($request->input('generate_count')) {
-            return $this->multiGenerate($request);
-        }
+        return $this->saveCoupon($request->validated());
+    }
 
-        $params = $request->validated();
-        unset($params['generate_count']);
-        if (!$request->input('id')) {
-            if (!isset($params['code'])) {
-                $params['code'] = Helper::randomChar(8);
+    private function saveCoupon(array $params)
+    {
+        $write = function () use ($params) {
+            $id = $params['id'] ?? null;
+            $original = $params['original_code'] ?? null;
+            $count = (int) ($params['generate_count'] ?? 0);
+            unset($params['id'], $params['original_code'], $params['generate_count']);
+
+            // Custom codes always represent one coupon, including when the form sends quantity 1.
+            if ($count && !isset($params['code'])) {
+                return $this->multiGenerate($params, $count);
             }
-            if (!(new Coupon($params))->save()) {
-                return $this->fail([500, '创建失败']);
-            }
-        } else {
-            $coupon = Coupon::find($request->input('id'));
+
+            $coupon = $id ? Coupon::lockForUpdate()->find($id) : new Coupon();
             if (!$coupon) {
                 return $this->fail([404, '优惠券不存在']);
             }
-            $params['code'] ??= $coupon->code;
-            if (!$coupon->update($params)) {
-                return $this->fail([500, '保存失败']);
+            if ($original !== null && $original !== $coupon->code) {
+                return $this->fail([409, '券码已被修改，请刷新列表后重试']);
             }
-        }
+            if (isset($params['code']) && $params['code'] !== $coupon->code
+                && Coupon::where('code', $params['code'])->exists()) {
+                throw ValidationException::withMessages(['code' => '券码已存在，请换一个券码']);
+            }
+            if (!$id) {
+                $params['code'] ??= $this->randomCodes(1)[0];
+                $params['show'] = false;
+            }
+            if (!$coupon->fill($params)->save()) {
+                return $this->fail([500, $id ? '保存失败' : '创建失败']);
+            }
+            return $this->success(true);
+        };
 
-        return $this->success(true);
+        try {
+            // Older installations have no unique index on code. Serialize allocations
+            // through commit without changing existing coupons or locking redemptions.
+            if (isset($params['id']) && !isset($params['code'])) {
+                return DB::transaction($write);
+            }
+            return Cache::lock('admin:coupon:codes', 30)->block(3, fn () => DB::transaction($write));
+        } catch (LockTimeoutException) {
+            return $this->fail([409, '其他管理员正在保存优惠券，请稍后重试']);
+        } catch (UniqueConstraintViolationException) {
+            throw ValidationException::withMessages(['code' => '券码已存在，请换一个券码']);
+        } catch (QueryException $e) {
+            report($e);
+            return $this->fail([500, '优惠券写入数据库失败，请检查表结构和服务端日志']);
+        }
     }
 
-    private function multiGenerate(CouponGenerate $request)
+    /** @return list<string> */
+    private function randomCodes(int $count): array
     {
-        $coupon = $request->validated();
-        $count = (int) $coupon['generate_count'];
-        unset($coupon['generate_count'], $coupon['id']);
+        $codes = [];
+        for ($attempt = 0; $attempt < 8; $attempt++) {
+            $needed = $count - count($codes);
+            for ($i = 0; $i < $needed; $i++) {
+                $code = Str::random(8);
+                $codes[strtolower($code)] = $code;
+            }
+            foreach (Coupon::whereIn('code', array_values($codes))->pluck('code') as $existing) {
+                unset($codes[strtolower($existing)]);
+            }
+            if (count($codes) === $count) {
+                return array_values($codes);
+            }
+        }
+        throw ValidationException::withMessages(['code' => '生成的券码重复，请重新生成']);
+    }
+
+    private function multiGenerate(array $coupon, int $count)
+    {
         $coupon['created_at'] = $coupon['updated_at'] = time();
         $coupon['show'] = true;
         $planIds = empty($coupon['limit_plan_ids']) ? '不限制' : implode('/', $coupon['limit_plan_ids']);
@@ -130,22 +178,15 @@ class CouponController extends Controller
         }
 
         $coupons = [];
-        for ($i = 0; $i < $count; $i++) {
-            $coupon['code'] = Helper::randomChar(8);
+        foreach ($this->randomCodes($count) as $code) {
+            $coupon['code'] = $code;
             $coupons[] = $coupon;
         }
-        try {
-            DB::transaction(function () use ($coupons) {
-                // Bound the number of placeholders for drivers with small statement limits.
-                foreach (array_chunk($coupons, 50) as $batch) {
-                    if (!Coupon::insert($batch)) {
-                        throw new \RuntimeException('生成失败');
-                    }
-                }
-            });
-        } catch (\Exception $e) {
-            report($e);
-            return $this->fail([500, '生成失败']);
+        // Bound the number of placeholders for drivers with small statement limits.
+        foreach (array_chunk($coupons, 50) as $batch) {
+            if (!Coupon::insert($batch)) {
+                throw ValidationException::withMessages(['generate_count' => '批量生成优惠券失败']);
+            }
         }
 
         return response()->streamDownload(function () use ($coupons, $planIds) {

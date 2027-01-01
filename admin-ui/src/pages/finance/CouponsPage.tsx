@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Copy, Pencil, Plus, Search, Tags, Trash2, X } from 'lucide-react';
+import { Copy, Pencil, Plus, Search, Tags, Ticket, Trash2, X } from 'lucide-react';
 import { api, type Paged } from '../../lib/api';
 import { useAsync, useDebounced, usePersistentState } from '../../lib/hooks';
 import { usePlans } from '../../lib/catalog';
@@ -8,7 +8,7 @@ import { periodLabel, type Coupon, type Filter } from '../../lib/types';
 import { DataTable, Pagination, type Column, type SortState } from '../../components/DataTable';
 import { Badge, Button, Card, Empty, Input, Menu, PageHeader, Segmented, Select, Switch } from '../../components/ui';
 import { useFeedback } from '../../components/feedback';
-import { CouponForm } from './CouponForm';
+import { CouponCodeDialog, CouponForm } from './CouponForm';
 
 function validity(c: Coupon): { label: string; tone: 'success' | 'warning' | 'neutral'; sub: string } {
   const now = Date.now() / 1000;
@@ -29,6 +29,7 @@ export default function CouponsPage() {
   const q = useDebounced(search);
   const [type, setType] = useState<'all' | '1' | '2'>('all');
   const [editing, setEditing] = useState<Coupon | 'new' | null>(null);
+  const [renaming, setRenaming] = useState<Coupon | null>(null);
   const [saving, setSaving] = useState<Set<number>>(new Set());
 
   const filter = useMemo(() => {
@@ -89,8 +90,9 @@ export default function CouponsPage() {
       render: (c) => (
         <div className="stack" style={{ gap: 3, minWidth: 0 }}>
           <span className="cell-main ellipsis" style={{ maxWidth: 240 }}>{c.name}</span>
-          <span className="row" style={{ gap: 4 }}>
-            <code className="code-chip">{c.code}</code>
+          <span className="row" style={{ gap: 4, minWidth: 0 }}>
+            <button type="button" className="code-chip ellipsis" style={{ maxWidth: 'min(200px, 40vw)' }} title={c.code}
+              aria-label={`修改券码 ${c.code}`} onClick={() => setRenaming(c)}>{c.code}</button>
             <button className="icon-btn icon-btn-xs" aria-label={`复制券码 ${c.code}`} onClick={async () => ((await copyText(c.code)) ? fb.success('券码已复制') : fb.error('复制失败'))}><Copy size={12} /></button>
           </span>
         </div>
@@ -157,6 +159,7 @@ export default function CouponsPage() {
       render: (c) => (
         <Menu items={[
           { label: '编辑', icon: <Pencil size={15} />, onClick: () => setEditing(c) },
+          { label: '修改券码', icon: <Ticket size={15} />, onClick: () => setRenaming(c) },
           { label: '复制券码', icon: <Copy size={15} />, onClick: async () => ((await copyText(c.code)) ? fb.success('券码已复制') : fb.error('复制失败')) },
           { divider: true, label: '' },
           { label: '删除', icon: <Trash2 size={15} />, danger: true, onClick: () => drop(c) },
@@ -203,7 +206,11 @@ export default function CouponsPage() {
         <Pagination page={page} pageSize={pageSize} total={data?.total ?? 0} onChange={(p, s) => { setPage(p); setPageSize(s); }} />
       </Card>
       {editing && (
-        <CouponForm coupon={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
+        <CouponForm coupon={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onRefresh={reload}
+          onSaved={() => { setEditing(null); if (editing === 'new' && page !== 1) setPage(1); else reload(); }} />
+      )}
+      {renaming && (
+        <CouponCodeDialog coupon={renaming} onClose={() => setRenaming(null)} onRefresh={reload} onSaved={() => { setRenaming(null); reload(); }} />
       )}
     </>
   );

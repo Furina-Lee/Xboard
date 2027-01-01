@@ -610,6 +610,108 @@ test('导出用户时不能把错误页保存为 CSV', async ({ page }) => {
   expect(downloads).toEqual([]);
 });
 
+test('填 1 时保留自定义券码，多张冲突和重复码可在原表单修正 @mobile', async ({ page }) => {
+  await mockApi(page);
+  const writes: unknown[] = [];
+  await page.route('**/coupon/generate', (route) => {
+    writes.push(route.request().postDataJSON());
+    if (writes.length === 1) return route.fulfill({
+      status: 422, json: { errors: { code: ['券码已存在，请换一个券码'] } },
+    });
+    return route.fulfill({ json: { status: 'success', data: true } });
+  });
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '添加优惠券' }).click();
+  const drawer = page.locator('.drawer');
+  const code = drawer.getByRole('textbox', { name: /自定义券码/ });
+  await expect(code).toBeInViewport();
+  await drawer.locator('label:has-text("优惠券名称") input').fill('测试单张');
+  await drawer.locator('label:has-text("优惠金额") input').fill('2.5');
+  const quantity = drawer.locator('label:has-text("批量生成数量") input');
+  await quantity.fill('2');
+  await code.fill('NEWYEAR');
+  await drawer.getByRole('button', { name: '批量生成', exact: true }).click();
+  await expect(drawer.getByRole('alert')).toContainText('自定义券码只能生成一张');
+  expect(writes).toHaveLength(0);
+  await quantity.fill('1');
+  await expect(code).toHaveValue('NEWYEAR');
+  const create = drawer.getByRole('button', { name: '创建', exact: true });
+  await create.click();
+  await expect(drawer.getByRole('alert')).toHaveText('券码已存在，请换一个券码');
+  await expect(drawer.getByRole('alert')).toBeInViewport();
+  await code.fill('  001新春  ');
+  await create.click();
+  await expect(drawer).toBeHidden();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ code: '001新春', value: 250 });
+  expect(writes[1]).not.toHaveProperty('generate_count');
+});
+
+test('可单独修改券码，编辑优惠券也不会重写未改动的剩余次数 @mobile', async ({ page }) => {
+  const captured = await mockApi(page);
+  let current = 'NEWYEAR';
+  const updates: unknown[] = [];
+  await page.route('**/coupon/fetch', route => route.fulfill({
+    json: { data: [{ ...coupons[0], code: current }], total: 1 },
+  }));
+  await page.route('**/coupon/update', route => {
+    updates.push(route.request().postDataJSON());
+    current = route.request().postDataJSON().code;
+    return route.fulfill({ json: { status: 'success', data: true } });
+  });
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '修改券码 NEWYEAR' }).click();
+  const dialog = page.locator('.modal');
+  const code = dialog.getByRole('textbox', { name: /自定义券码/ });
+  await expect(code).toHaveValue('NEWYEAR');
+  await code.fill('  ');
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('修改时券码不能为空');
+  expect(updates).toHaveLength(0);
+  await code.fill('  0001  ');
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: '修改券码 0001' })).toBeVisible();
+  expect(updates).toEqual([{ id: 61, code: '0001', original_code: 'NEWYEAR' }]);
+  await page.getByText('新年券', { exact: true }).click();
+  const drawer = page.locator('.drawer');
+  const edit = drawer.getByRole('textbox', { name: /自定义券码/ });
+  await expect(edit).toHaveValue('0001');
+  await edit.fill('0002');
+  await drawer.getByRole('button', { name: '保存' }).click();
+  await expect.poll(() => captured.find(r => r.path === '/coupon/generate')?.body)
+    .toMatchObject({ id: 61, code: '0002', original_code: '0001' });
+  expect(captured.find(r => r.path === '/coupon/generate')?.body).not.toHaveProperty('limit_use');
+});
+
+test('创建优惠券后网关丢失响应时刷新列表，保留输入且不重发 @mobile', async ({ page }) => {
+  await mockApi(page);
+  let saves = 0;
+  await page.route('**/coupon/fetch', route => route.fulfill({
+    json: { data: saves ? [{ ...coupons[0], code: 'CHECK001' }] : [], total: saves },
+  }));
+  await page.route('**/coupon/generate', route => {
+    saves++;
+    return route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad Gateway</html>' });
+  });
+  await login(page);
+  await page.goto('/assets/admin-next/#/coupons');
+  await page.getByRole('button', { name: '添加优惠券' }).click();
+  const drawer = page.locator('.drawer');
+  await drawer.locator('label:has-text("优惠券名称") input').fill('新年券');
+  await drawer.locator('label:has-text("优惠金额") input').fill('2');
+  const code = drawer.getByRole('textbox', { name: /自定义券码/ });
+  await code.fill('CHECK001');
+  await drawer.getByRole('button', { name: '创建', exact: true }).click();
+  await expect(drawer.getByRole('alert')).toContainText('HTTP 502');
+  await expect(code).toHaveValue('CHECK001');
+  await drawer.getByRole('button', { name: '取消' }).click();
+  await expect(page.getByRole('button', { name: '修改券码 CHECK001' })).toBeVisible();
+  expect(saves).toBe(1);
+});
+
 test('批量生成优惠券时不能把伪装成 CSV 的失败响应当成生成成功 @mobile', async ({ page }) => {
   await mockApi(page);
   const downloads: string[] = [];

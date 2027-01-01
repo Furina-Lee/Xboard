@@ -29,13 +29,29 @@ function legacyClient() {
   const helpers = source.match(/const xboardReportedFailures = new WeakSet\(\);[\s\S]*?(?=function xboardMc1Random\()/);
   assert.ok(helpers);
   const messages = [], states = [];
-  const api = runInNewContext(helpers[0] + '\n({handle: ' + interceptor[1] + ', xboardAfterWrite, XboardWriteSwitch})', {
+  const api = runInNewContext(helpers[0] + '\n({handle: ' + interceptor[1] + ', xboardAfterWrite, XboardWriteSwitch, xboardCouponPayload, xboardCouponError})', {
     Blob, Error, gE: { error: message => messages.push(message) }, lL: { language: 'zh-CN', t: () => '操作失败' },
     H: { useState: value => [value, next => states.push(next)], useRef: current => ({ current }) },
     Q: { jsx: (_, props) => props }, oZt: {},
   });
   return { ...api, messages, states };
 }
+
+test('legacy coupon edits preserve the code and do not resubmit a stale remaining quota', () => {
+  const { xboardCouponPayload, xboardCouponError } = legacyClient();
+  const single = { ...xboardCouponPayload({ code: '  0001  ', generate_count: 1 }) };
+  assert.deepEqual(single, { code: '0001', generate_count: null });
+  const original = { id: 8, code: '001', limit_use: 6 };
+  const edit = { ...xboardCouponPayload({ id: 8, code: '002', limit_use: '6' }, original) };
+  assert.deepEqual(edit, { id: 8, code: '002', original_code: '001' });
+  assert.equal(xboardCouponPayload({ ...original, limit_use: '3' }, original).limit_use, '3');
+  assert.equal(xboardCouponPayload({ code: ' ', generate_count: 3 }).generate_count, 3);
+  const config = { url: '/admin/coupon/generate' };
+  assert.match(xboardCouponError({ config, response: { status: 502 } }), /核对列表.*HTTP 502/);
+  assert.match(xboardCouponError({ config }), /避免重复提交/);
+  assert.equal(xboardCouponError({ config, response: { status: 422, data: { errors: { code: ['券码已存在'] } } } }), '券码已存在');
+  assert.equal(xboardCouponError({ config: { url: '/admin/plan/save' } }, '保存失败'), '保存失败');
+});
 
 test('legacy Axios mutations reject before success handlers run, while boolean reads remain valid', async () => {
   const { handle, messages } = legacyClient();
